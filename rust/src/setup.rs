@@ -2,6 +2,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -130,61 +131,77 @@ fn frame_key(c: &HidColl, kind: &str, report_id: u8, bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02X}")).collect::<Vec<_>>().join(""))
 }
 
+type Frames = Arc<Mutex<BTreeMap<String, CapturedFrame>>>;
+
 /// Captures distinct frames for [`CAPTURE_SECS`] seconds. Safe: no writes on mouse/keyboard/media collections.
-/// `on_progress` receives elapsed seconds (0..=CAPTURE_SECS) about once per second.
+/// `on_progress` receives elapsed seconds (0..=CAPTURE_SECS) once per second.
+///
+/// Every collection is read on threads of its own: a device that does not answer can block a
+/// feature read for seconds, which must not hold up the progress, the end or the other devices.
 pub fn capture(on_progress: Option<&dyn Fn(u32)>) -> Vec<CapturedFrame> {
     let collections = hid::enum_hid();
     let known: BTreeSet<_> = wireless_battery::device::poll_all_devices()
         .into_iter().filter_map(|d| d.hw).collect();
-    let candidates: Vec<_> = collections.into_iter()
+    let candidates = collections.into_iter()
         .filter(|c| !known.contains(&(c.vid, c.pid)))
         .filter(|c| is_vendor(c.page()) || (!is_input_busy(c.page()) && (c.in_len() >= 8 || c.feat_len() >= 8)))
-        .take(16)
-        .collect();
+        .take(16);
 
-    let mut frames: BTreeMap<String, CapturedFrame> = BTreeMap::new();
-    let end = Instant::now() + Duration::from_secs(CAPTURE_SECS);
-    let mut next_progress = Instant::now();
-    let mut next_feature = Instant::now();
-
-    while Instant::now() < end {
-        if let Some(cb) = on_progress {
-            if Instant::now() >= next_progress {
-                let left = end.saturating_duration_since(Instant::now()).as_secs() as u32;
-                cb(CAPTURE_SECS as u32 - left.min(CAPTURE_SECS as u32));
-                next_progress = Instant::now() + Duration::from_secs(1);
-            }
+    let frames = Frames::default();
+    let start = Instant::now();
+    let end = start + Duration::from_secs(CAPTURE_SECS);
+    for collection in candidates {
+        if is_vendor(collection.page()) {
+            let (collection, frames) = (collection.clone(), Arc::clone(&frames));
+            std::thread::spawn(move || capture_input(&collection, &frames, end));
         }
-        let poll_features = Instant::now() >= next_feature;
-        if poll_features { next_feature = Instant::now() + Duration::from_millis(800); }
+        if collection.feat_len() > 0 {
+            let frames = Arc::clone(&frames);
+            std::thread::spawn(move || capture_features(&collection, &frames, end));
+        }
+    }
+    for second in 0..CAPTURE_SECS {
+        if let Some(cb) = on_progress { cb(second as u32); }
+        let next = start + Duration::from_secs(second + 1);
+        std::thread::sleep(next.saturating_duration_since(Instant::now()));
+    }
+    if let Some(cb) = on_progress { cb(CAPTURE_SECS as u32); }
+    // The threads are not joined: one stuck in a read ends by itself once Windows gives up on it.
+    let captured = std::mem::take(&mut *lock(&frames));
+    let mut out: Vec<_> = captured.into_values().collect();
+    out.sort_by(|a, b| b.count.cmp(&a.count));
+    out
+}
 
-        for collection in &candidates {
-            if is_vendor(collection.page()) {
-                if let Some(dev) = HidDev::open_read_only(collection) {
-                    if let Some(report) = dev.read(80) {
-                        record(&mut frames, collection, "input", report.first().copied().unwrap_or(0), &report);
-                    }
-                }
-            }
-            if poll_features && collection.feat_len() > 0 {
-                if let Some(dev) = HidDev::open_feature_only(collection) {
-                    for &id in &FEATURE_IDS {
-                        for &len in &FEATURE_LENGTHS {
-                            if len > collection.feat_len() as usize { continue }
-                            if let Some(report) = dev.get_feature_exact(id, len) {
-                                record(&mut frames, collection, "feature", id, &report);
-                            }
-                        }
-                    }
-                }
-            }
+fn lock(frames: &Frames) -> MutexGuard<'_, BTreeMap<String, CapturedFrame>> {
+    frames.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+fn capture_input(collection: &HidColl, frames: &Frames, end: Instant) {
+    while Instant::now() < end {
+        if let Some(report) = HidDev::open_read_only(collection).and_then(|dev| dev.read(80)) {
+            record(&mut lock(frames), collection, "input", report.first().copied().unwrap_or(0), &report);
         }
         std::thread::sleep(Duration::from_millis(20));
     }
-    if let Some(cb) = on_progress { cb(CAPTURE_SECS as u32); }
-    let mut out: Vec<_> = frames.into_values().collect();
-    out.sort_by(|a, b| b.count.cmp(&a.count));
-    out
+}
+
+fn capture_features(collection: &HidColl, frames: &Frames, end: Instant) {
+    while Instant::now() < end {
+        let next = Instant::now() + Duration::from_millis(800);
+        if let Some(dev) = HidDev::open_feature_only(collection) {
+            for &id in &FEATURE_IDS {
+                for &len in &FEATURE_LENGTHS {
+                    if len > collection.feat_len() as usize { continue }
+                    if Instant::now() >= end { return }
+                    if let Some(report) = dev.get_feature_exact(id, len) {
+                        record(&mut lock(frames), collection, "feature", id, &report);
+                    }
+                }
+            }
+        }
+        std::thread::sleep(next.min(end).saturating_duration_since(Instant::now()));
+    }
 }
 
 fn record(frames: &mut BTreeMap<String, CapturedFrame>, c: &HidColl, kind: &'static str, report_id: u8, bytes: &[u8]) {
