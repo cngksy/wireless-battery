@@ -150,7 +150,7 @@ The app also has readers for the models below. Not every one has been confirmed 
 - **AJAZZ** AJ139, AJ179 families
 - **ASUS** ROG Chakram, Chakram X, Gladius III, Harpe Ace Extreme / Mini, Keris, Keris II, Pugio II, Spatha X, Strix Impact II / III Wireless, TUF Gaming M4 Wireless
 - **ATK** F1 Pro, Mercury M1, N9 Pro, N9 Ultra
-- **Attack Shark** R11 Ultra, V3 Pro, V6, X3 Max, X6 / R1
+- **Attack Shark** G3 Pro (confirmed on hardware: 2.4 GHz `1D57:FA60`, and USB cable `1D57:212C` showing charging status without percentage), R11 Ultra, V3 Pro, V6, X3 Max, X6 / R1
 - **Corsair** Harpoon RGB Wireless, Scimitar Elite Wireless SE
 - **DAREU** EM901X
 - **Darmoshark** M3, M3S, M3 Pro
