@@ -19,11 +19,12 @@ Reply copy-paste text lives in `device-support-replies-pending.md`.
 
 ---
 
-## 2.2.3 release status 2026-12-26 — clean again, files still missing
+## 2.2.3 release status 2026-12-26 — published with files
 
-- The GitHub release `v2.2.3` was published 2026-12-23 07:15 UTC **without assets or notes**. It is "latest", so the Setup download answers 404 and 2.2.1 offers no update.
+- **Done 2026-12-26:** Setup, Portable and SHA256.txt are on the release, hashes match the scanned files, the downloads work and the tag is on `05f921d`.
+- History: the GitHub release `v2.2.3` was first published 2026-12-23 07:15 UTC without assets or notes.
 - Re-analysis: app `44ac7077…` now **3/69 with Microsoft `Trojan:Win32/Wacatac.B!ml`** (2026-12-24 18:41 UTC; it was clean on 2026-12-22). Setup `5a614111…` 1/69, Microsoft clean (2026-12-23), but it holds the same app; a fresh Setup result was still queued. Fails the hard bar: do not add the files.
-- **2026-12-26:** the label is gone from the same file: app 2/57 (2026-12-25 16:51 UTC), Setup 1/63 (2026-12-24 18:41 UTC), Microsoft clean on both. Passes the hard bar; the files can be added.
+- **2026-12-26:** the label is gone from the same file: app 2/57 (2026-12-25 16:51 UTC), Setup 1/63 (2026-12-24 18:41 UTC), Microsoft clean on both. Passes the hard bar; the files were added.
 - While a label is present, mark the release as a pre-release so 2.2.1 is "latest" again.
 - The label can also appear on a file that was clean before, so recheck right before publishing.
 
@@ -32,11 +33,11 @@ Reply copy-paste text lives in `device-support-replies-pending.md`.
 - CI run 51260724561 on `5943d0d`: 2.2.3 code with only the version number changed. Defender clean in CI. VirusTotal: app `e0049ff5…` 1/70, Microsoft clean; Setup `96b3c8c3…` 2/70 with Microsoft `Trojan:Win32/Wacatac.B!ml`. Fails the hard bar.
 - 2.2.3 below holds the same code and passes, so it stays the release candidate.
 
-## 2.2.3 with the Rust setup 2026-12-22 (current candidate)
+## 2.2.3 with the Rust setup 2026-12-22 (published 2026-12-26)
 
 - Inno Setup is gone; `rust/installer` builds the setup and uninstaller (plain RCDATA payload). `scripts/test-setup.ps1` covers silent and guided install, update over a running app, a locked file, update from the published 2.2.1, and uninstall. Not tested: the folder picker, Windows 11, the translated dialogs.
 - Built by CI run 51143750718 on `05f921d`. Setup `5a614111…` **1/70**, app `44ac7077…` **2/69**, Microsoft undetected on both (2026-12-22 19:09 UTC). Defender clean in CI. Passes the hard bar.
-- Not published yet: cloud sessions cannot create releases. Tag `v2.2.3` belongs on `05f921d`.
+- Cloud sessions cannot create releases, so the owner added the files. Tag `v2.2.3` belongs on `05f921d`.
 
 ## 2.2.3 Inno Setup candidate 2026-12-22 (superseded, do not publish)
 

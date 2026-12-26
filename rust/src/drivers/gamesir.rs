@@ -7,9 +7,12 @@ use crate::util::Deadline;
 const VID: u16 = 0x3537;
 const CABLE: u16 = 0x10C5;
 const RECEIVER: u16 = 0x10C6;
+/// Another receiver sold with this controller (issue #49). Same vendor collection; not confirmed on
+/// hardware that it answers the same way.
+const RECEIVER_10FE: u16 = 0x10FE;
 
 pub fn supports(vid: u16, pid: u16) -> bool {
-    vid == VID && matches!(pid, CABLE | RECEIVER)
+    vid == VID && matches!(pid, CABLE | RECEIVER | RECEIVER_10FE)
 }
 
 fn battery(report: &[u8]) -> Option<(i32, bool)> {
@@ -40,7 +43,7 @@ fn query(c: &HidColl) -> Option<(i32, bool)> {
 }
 
 pub fn poll(ctx: &mut PollContext) {
-    for (pid, via) in [(CABLE, "USB cable"), (RECEIVER, "2.4 GHz receiver")] {
+    for (pid, via) in [(CABLE, "USB cable"), (RECEIVER, "2.4 GHz receiver"), (RECEIVER_10FE, "2.4 GHz receiver")] {
         if ctx.is_claimed(VID, pid) {
             continue;
         }
@@ -59,6 +62,8 @@ pub fn poll(ctx: &mut PollContext) {
         if let Some((percent, charging)) = colls.iter().find_map(query) {
             status.percent = percent;
             status.charging = charging;
+        } else if pid == RECEIVER_10FE {
+            continue; // unconfirmed: leave the controller to the Xbox report
         } else {
             status.connected = false;
         }
@@ -84,6 +89,15 @@ mod tests {
             report[36] = percent;
             assert_eq!(battery(&report), Some((i32::from(percent), true)));
         }
+    }
+
+    #[test]
+    fn known_products() {
+        for pid in [0x10C5, 0x10C6, 0x10FE] {
+            assert!(supports(0x3537, pid));
+        }
+        assert!(!supports(0x3537, 0x10C7));
+        assert!(!supports(0x045E, 0x10FE));
     }
 
     #[test]
