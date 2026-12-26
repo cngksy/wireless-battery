@@ -19,6 +19,12 @@ Reply copy-paste text lives in `device-support-replies-pending.md`.
 
 ---
 
+## 2.2.4 with the settings menu fix 2026-12-26 (current candidate)
+
+- The settings menu had a fixed width and room for 9 of its 10 rows. Sizes now come from the rows; `menus_fit_every_language` opens the menus in every language on Windows (run alone, CI does). Also holds #50, #51, #52 and the unconfirmed GameSir receiver `10FE` (#49).
+- Built by CI run 51967924661 on `43a7068`. Setup `ec77f76b…` **2/70**, app `68fc6e6b…` **2/70**, Microsoft undetected on both (2026-12-26 21:24 UTC). Defender clean in CI. Passes the hard bar.
+- Not published yet: the owner uploads the files.
+
 ## 2.2.3 release status 2026-12-26 — published with files
 
 - **Done 2026-12-26:** Setup, Portable and SHA256.txt are on the release, hashes match the scanned files, the downloads work and the tag is on `05f921d`.

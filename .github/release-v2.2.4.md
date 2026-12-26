@@ -19,3 +19,14 @@ A small update that repairs the settings menu and adds the device work contribut
 **Updating:** choose **Check for updates** in the app, or run the new Setup. Your settings are kept.
 
 Thanks to @smasimar, @serge-create, @harlayzhou and everyone who sent a report.
+
+## Verification
+
+- Microsoft Defender: custom file scan (ScanType 3) after SignatureUpdate — **no threats found** in the final Setup, app or portable ZIP.
+- **Wireless Battery - Setup:** [VirusTotal report](https://www.virustotal.com/gui/file/ec77f76b1b5a65f778eda5302d47c6733190191f3f05fdedcd6c0f262cb86807) — 2/70 on 2026-12-26, Microsoft clean
+- **Wireless Battery - Portable:** [VirusTotal report](https://www.virustotal.com/gui/file/68fc6e6b51941270f5f72166abb00e335a1242895f45c1c9e41c96b55104e080) — 2/70 on 2026-12-26, Microsoft clean
+- **SHA-256 (from `SHA256.txt`):**
+  - Setup `WirelessBattery-Setup.exe`: `ec77f76b1b5a65f778eda5302d47c6733190191f3f05fdedcd6c0f262cb86807`
+  - Portable `WirelessBattery.exe`: `68fc6e6b51941270f5f72166abb00e335a1242895f45c1c9e41c96b55104e080`
+
+The installer is not code-signed, so SmartScreen may show an unknown-publisher warning.

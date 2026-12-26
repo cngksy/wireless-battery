@@ -1,4 +1,4 @@
-# Wireless Battery 2.2.3
+# Wireless Battery 2.2.4
 
 Battery levels of your wireless headset, mouse, keyboard and controller, right on the Windows 10/11 taskbar.
 
@@ -16,10 +16,16 @@ Battery levels of your wireless headset, mouse, keyboard and controller, right o
 
 **Download:** https://github.com/cngksy/wireless-battery/releases/latest — `WirelessBattery-Setup.exe` (recommended) or `WirelessBattery-portable.zip`. No GitHub account needed.
 
-- **Wireless Battery - Setup:** SHA-256 `5a61411115bd59b683a14fd70ab0d3c22e62dc8c38dce9fec2a9eeb4393fa234` — [VirusTotal report](https://www.virustotal.com/gui/file/5a61411115bd59b683a14fd70ab0d3c22e62dc8c38dce9fec2a9eeb4393fa234)
-- **Wireless Battery - Portable:** SHA-256 `44ac707724b5b5d853edd6f51cd19ff919ac180ee107911b4d6b4732e44a960a` — [VirusTotal report](https://www.virustotal.com/gui/file/44ac707724b5b5d853edd6f51cd19ff919ac180ee107911b4d6b4732e44a960a)
+- **Wireless Battery - Setup:** SHA-256 `ec77f76b1b5a65f778eda5302d47c6733190191f3f05fdedcd6c0f262cb86807` — [VirusTotal report](https://www.virustotal.com/gui/file/ec77f76b1b5a65f778eda5302d47c6733190191f3f05fdedcd6c0f262cb86807)
+- **Wireless Battery - Portable:** SHA-256 `68fc6e6b51941270f5f72166abb00e335a1242895f45c1c9e41c96b55104e080` — [VirusTotal report](https://www.virustotal.com/gui/file/68fc6e6b51941270f5f72166abb00e335a1242895f45c1c9e41c96b55104e080)
 
-Latest changes: [v2.2.3 release notes](https://github.com/cngksy/wireless-battery/releases/tag/v2.2.3)
+Latest changes: [v2.2.4 release notes](https://github.com/cngksy/wireless-battery/releases/tag/v2.2.4)
+
+**New in 2.2.4**
+
+- The settings menu fits its text in every language; the check marks and **Exit** are visible again
+- New devices: Attack Shark G3 Pro, charging state of the Audeze Maxwell headsets
+- The guided setup no longer stalls on a device that answers slowly
 
 **New in 2.2.3**
 
