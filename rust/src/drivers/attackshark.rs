@@ -28,12 +28,15 @@
 //! charging with the last measured level frozen. Event 41 is also sent by the Attack Shark V6.
 //!
 //! Model bytes on FA60, from the original's model table (misc_mice.cpp): 55 X11, 4E X3 Max, E5 V3
-//! Pro, 24 V6, and 10 for the X6 / R1, which reports its level in tens (0..10: `03 10 40 01 09` is
-//! 90 %, issue #8). 47 is the IO Nova SE on its dongle (`03 47 40 01 64`, USB capture in #172).
+//! Pro, 24 V6, 0E G3 Pro (direct 0..100 %, frames every ~4 s), and 10 for the X6 / R1, which
+//! reports its level in tens (0..10: `03 10 40 01 09` is 90 %, issue #8). 47 is the IO Nova SE on
+//! its dongle (`03 47 40 01 64`, USB capture in #172).
 //!
 //! On its USB cable the IO Nova SE is 1D57:2015 and sends the same frames itself, on interface 2
 //! (the same 000A:0000 collection, report 03) every 2 s: `03 47 40 03 64` while charging (USB
-//! capture with the dongle unplugged, #172).
+//! capture with the dongle unplugged, #172). The Attack Shark G3 Pro on its USB cable is 1D57:212C
+//! and sends `03 0E 40 03 NN` about every 2 s while charging, but its level byte stays frozen on
+//! cable power, so only the charging state is reported.
 use crate::device::{DeviceKind, DeviceStatus, PollContext};
 use crate::hid::HidDev;
 use crate::util::hex4;
@@ -44,13 +47,20 @@ const RECEIVER: u16 = 0xFA60;
 const RECEIVER_8K: u16 = 0xFA65;
 /// IO Nova SE on its USB cable.
 const CABLE_NOVA: u16 = 0x2015;
+/// Attack Shark G3 Pro on its USB cable.
+const CABLE_G3_PRO: u16 = 0x212C;
 const ON_BATTERY: u8 = 0x01;
 const ON_POWER: u8 = 0x02;
 const CHARGING: u8 = 0x03;
+/// Attack Shark G3 Pro model byte (direct 0..100 %).
+const MODEL_G3_PRO: u8 = 0x0E;
 /// Attack Shark X6 / R1: the level byte counts in tens (0..10).
 const TENS_MODEL: u8 = 0x10;
-/// Frames come about every 2 s; two matching ones are needed.
+/// Frames come about every 2 s (4 s on G3 Pro); two matching ones are needed.
 const WAIT_MS: u64 = 5500;
+/// Window after the first G3 Pro frame (~4 s cadence) so a second frame can confirm 100 %
+/// without extending the silent timeout for switched-off mice.
+const CONFIRM_MS: u64 = 5000;
 
 /// Decodes one input report (report ID included): Some((level, state)).
 pub fn decode(r: &[u8]) -> Option<(i32, u8)> {
@@ -71,6 +81,7 @@ pub fn model_name(pid: u16, model: u8) -> &'static str {
         (_, 0x4E) => "Attack Shark X3 Max",
         (_, 0xE5) => "Attack Shark V3 Pro",
         (_, 0x24) => "Attack Shark V6",
+        (_, MODEL_G3_PRO) => "Attack Shark G3 Pro",
         (_, TENS_MODEL) => "Attack Shark X6 / R1",
         (_, 0x47) => "IO Nova SE",
         _ => "Attack Shark mouse",
@@ -99,16 +110,59 @@ fn base(pid: u16, model: Option<u8>) -> DeviceStatus {
         key: format!("attackshark:{}", hex4(pid)),
         name: model_name(pid, model.unwrap_or(0)).into(),
         kind: DeviceKind::Mouse,
-        via: if pid == CABLE_NOVA { "USB cable" } else { "2.4 GHz receiver" }.into(),
+        via: if pid == CABLE_NOVA || pid == CABLE_G3_PRO { "USB cable" } else { "2.4 GHz receiver" }.into(),
         hw: Some((VID, pid)),
         grace_sec: 60,
         ..Default::default()
     }
 }
 
+fn status(pid: u16, found: Option<((i32, u8), u8)>) -> Option<DeviceStatus> {
+    Some(match found {
+        // KP 8K receiver: state 02 is "fully charged", shown as 100 %.
+        Some(((_, ON_POWER), model)) if pid == RECEIVER_8K => {
+            DeviceStatus { percent: 100, full: true, charging: true, detail: "fully charged".into(), ..base(pid, Some(model)) }
+        }
+        // G3 Pro on its USB cable freezes the level byte on cable power: show status only.
+        Some(((_, state), model)) if pid == CABLE_G3_PRO => {
+            let charging = state == CHARGING;
+            DeviceStatus {
+                percent: -1,
+                level_text: if charging { "Charging" } else { "On power" }.into(),
+                charging,
+                detail: match state {
+                    CHARGING => "charging".into(),
+                    ON_POWER => "on power".into(),
+                    ON_BATTERY => String::new(),
+                    other => format!("state {other:02X}"),
+                },
+                ..base(pid, Some(model))
+            }
+        }
+        Some(((level, state), model)) => DeviceStatus {
+            percent: percent(pid, model, level),
+            charging: state == CHARGING,
+            detail: match state {
+                ON_BATTERY => String::new(),
+                ON_POWER => "on power".into(),
+                CHARGING => "charging".into(),
+                other => format!("state {other:02X}"),
+            },
+            ..base(pid, Some(model))
+        },
+        // A cable with no frames is not a mouse that is off: leave it out.
+        None if pid == CABLE_NOVA || pid == CABLE_G3_PRO => return None,
+        None => DeviceStatus { connected: false, ..base(pid, None) },
+    })
+}
+
+fn confirm_extension_ms(model: u8, seen_frames: usize, left_ms: u32) -> Option<u64> {
+    (seen_frames == 0 && model == MODEL_G3_PRO && left_ms < CONFIRM_MS as u32).then_some(CONFIRM_MS)
+}
+
 /// Some(((level, state), model byte of the last battery frame)).
 fn read_frames(d: &HidDev) -> Option<((i32, u8), u8)> {
-    let end = crate::util::Deadline::in_ms(WAIT_MS);
+    let mut end = crate::util::Deadline::in_ms(WAIT_MS);
     let mut frames = Vec::new();
     let mut model = 0;
     loop {
@@ -122,6 +176,9 @@ fn read_frames(d: &HidDev) -> Option<((i32, u8), u8)> {
             if frames.last() == Some(&f) {
                 return Some((f, model)); // confirmed
             }
+            if let Some(extra_ms) = confirm_extension_ms(model, frames.len(), end.left_ms()) {
+                end = crate::util::Deadline::in_ms(extra_ms);
+            }
             frames.push(f);
         }
     }
@@ -129,7 +186,7 @@ fn read_frames(d: &HidDev) -> Option<((i32, u8), u8)> {
 
 pub fn poll(ctx: &mut PollContext) {
     for (vid, pid) in ctx.products(VID) {
-        if pid != RECEIVER && pid != RECEIVER_8K && pid != CABLE_NOVA {
+        if pid != RECEIVER && pid != RECEIVER_8K && pid != CABLE_NOVA && pid != CABLE_G3_PRO {
             continue;
         }
         // The battery collection: page 000A (or a vendor page) with a 5-byte input report.
@@ -146,27 +203,9 @@ pub fn poll(ctx: &mut PollContext) {
                 break;
             }
         }
-        let s = match found {
-            // KP 8K receiver: state 02 is "fully charged", shown as 100 %.
-            Some(((_, ON_POWER), model)) if pid == RECEIVER_8K => {
-                DeviceStatus { percent: 100, full: true, charging: true, detail: "fully charged".into(), ..base(pid, Some(model)) }
-            }
-            Some(((level, state), model)) => DeviceStatus {
-                percent: percent(pid, model, level),
-                charging: state == CHARGING,
-                detail: match state {
-                    ON_BATTERY => String::new(),
-                    ON_POWER => "on power".into(),
-                    CHARGING => "charging".into(),
-                    other => format!("state {other:02X}"),
-                },
-                ..base(pid, Some(model))
-            },
-            // A cable with no frames is not a mouse that is off: leave it out.
-            None if pid == CABLE_NOVA => continue,
-            None => DeviceStatus { connected: false, ..base(pid, None) },
-        };
-        ctx.add(s, vid, pid);
+        if let Some(s) = status(pid, found) {
+            ctx.add(s, vid, pid);
+        }
     }
 }
 
@@ -207,6 +246,11 @@ mod tests {
         assert_eq!(percent(RECEIVER_8K, 0x10, 9), 9);
         assert_eq!(model_name(RECEIVER, 0x10), "Attack Shark X6 / R1");
         assert_eq!(model_name(RECEIVER, 0x47), "IO Nova SE");
+        let s = status(RECEIVER, Some(((level, ON_BATTERY), TENS_MODEL))).unwrap();
+        assert_eq!(s.name, "Attack Shark X6 / R1");
+        assert_eq!(s.percent, 90);
+        assert!(!s.charging);
+        assert_eq!(s.via, "2.4 GHz receiver");
     }
 
     #[test]
@@ -216,6 +260,74 @@ mod tests {
         assert_eq!(model_name(CABLE_NOVA, 0x47), "IO Nova SE");
         assert_eq!(percent(CABLE_NOVA, 0x47, 100), 100);
         assert_eq!(base(CABLE_NOVA, Some(0x47)).via, "USB cable");
+        let s = status(CABLE_NOVA, Some(((100, CHARGING), 0x47))).unwrap();
+        assert_eq!(s.name, "IO Nova SE");
+        assert_eq!(s.percent, 100);
+        assert!(s.charging);
+        assert!(s.level_text.is_empty());
+        assert_eq!(s.detail, "charging");
+        assert_eq!(s.via, "USB cable");
+        assert!(status(CABLE_NOVA, None).is_none());
+    }
+
+    #[test]
+    fn g3_pro_receiver_and_cable() {
+        assert_eq!(decode(&[0x03, 0x0E, 0x40, 0x01, 0x64]), Some((100, ON_BATTERY)));
+        assert_eq!(decode(&[0x03, 0x0E, 0x40, 0x01, 0x4B]), Some((75, ON_BATTERY)));
+        assert_eq!(decode(&[0x03, 0x0E, 0x40, 0x03, 0x64]), Some((100, CHARGING)));
+        assert_eq!(model_name(RECEIVER, 0x0E), "Attack Shark G3 Pro");
+        assert_eq!(model_name(CABLE_G3_PRO, 0x0E), "Attack Shark G3 Pro");
+        assert_eq!(percent(RECEIVER, 0x0E, 9), 9);
+        assert_eq!(percent(RECEIVER, 0x0E, 100), 100);
+        assert_eq!(base(CABLE_G3_PRO, Some(0x0E)).via, "USB cable");
+
+        let s = status(CABLE_G3_PRO, Some(((100, CHARGING), MODEL_G3_PRO))).unwrap();
+        assert_eq!(s.name, "Attack Shark G3 Pro");
+        assert_eq!(s.via, "USB cable");
+        assert_eq!(s.percent, -1);
+        assert!(s.charging);
+        assert_eq!(s.level_text, "Charging");
+        assert_eq!(s.detail, "charging");
+        assert_eq!(s.status_text(), "Charging ⚡");
+        assert!(status(CABLE_G3_PRO, None).is_none());
+
+        // Non-charging cable states also never leak the frozen level byte.
+        let s_power = status(CABLE_G3_PRO, Some(((100, ON_POWER), MODEL_G3_PRO))).unwrap();
+        assert_eq!(s_power.percent, -1);
+        assert!(!s_power.charging);
+        assert_eq!(s_power.level_text, "On power");
+        assert_eq!(s_power.detail, "on power");
+        let s_bat_cable = status(CABLE_G3_PRO, Some(((75, ON_BATTERY), MODEL_G3_PRO))).unwrap();
+        assert_eq!(s_bat_cable.percent, -1);
+        assert!(!s_bat_cable.charging);
+        assert_eq!(s_bat_cable.level_text, "On power");
+
+        // 2.4 GHz receiver reports direct 0..100 % with no level_text.
+        let s_rx = status(RECEIVER, Some(((75, ON_BATTERY), MODEL_G3_PRO))).unwrap();
+        assert_eq!(s_rx.name, "Attack Shark G3 Pro");
+        assert_eq!(s_rx.via, "2.4 GHz receiver");
+        assert_eq!(s_rx.percent, 75);
+        assert!(!s_rx.charging);
+        assert!(s_rx.level_text.is_empty());
+        let s_rx_full = status(RECEIVER, Some(((100, ON_BATTERY), MODEL_G3_PRO))).unwrap();
+        assert_eq!(s_rx_full.percent, 100);
+
+        // Regression checks for extracted status() branches on other receivers.
+        let s_8k = status(RECEIVER_8K, Some(((50, ON_POWER), 0x3D))).unwrap();
+        assert_eq!(s_8k.name, "Delux M900 Pro");
+        assert_eq!(s_8k.percent, 100);
+        assert!(s_8k.full && s_8k.charging);
+        assert_eq!(s_8k.detail, "fully charged");
+        let s_off = status(RECEIVER, None).unwrap();
+        assert!(!s_off.connected);
+
+        // 4 s cadence confirmation window extension applies only to the first G3 Pro frame.
+        assert_eq!(confirm_extension_ms(MODEL_G3_PRO, 0, 2000), Some(CONFIRM_MS));
+        assert_eq!(confirm_extension_ms(MODEL_G3_PRO, 0, 4999), Some(CONFIRM_MS));
+        assert_eq!(confirm_extension_ms(MODEL_G3_PRO, 0, 0), Some(CONFIRM_MS));
+        assert_eq!(confirm_extension_ms(MODEL_G3_PRO, 0, 5000), None);
+        assert_eq!(confirm_extension_ms(MODEL_G3_PRO, 1, 2000), None);
+        assert_eq!(confirm_extension_ms(0x55, 0, 2000), None);
     }
 
     #[test]
@@ -230,6 +342,7 @@ mod tests {
     fn confirmation() {
         // Reconnect frame alone is not trusted; the real level confirmed twice wins.
         assert_eq!(pick(&[(100, ON_BATTERY)]), None);
+        assert_eq!(pick(&[(100, ON_BATTERY), (100, ON_BATTERY)]), Some((100, ON_BATTERY)));
         assert_eq!(pick(&[(100, ON_BATTERY), (62, ON_BATTERY), (62, ON_BATTERY)]), Some((62, ON_BATTERY)));
         assert_eq!(pick(&[(62, ON_BATTERY)]), Some((62, ON_BATTERY)));
         assert_eq!(pick(&[]), None);
