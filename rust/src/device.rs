@@ -341,6 +341,12 @@ pub fn colls_of(vid: u16, pid: u16) -> Vec<HidColl> {
     hid::enum_hid().into_iter().filter(|c| c.vid == vid && c.pid == pid).collect()
 }
 
+/// All present collections of one vendor, also in a quick read, whose context only holds the
+/// products it was asked for.
+pub fn colls_of_vendor(vid: u16) -> Vec<HidColl> {
+    hid_collections(false).into_iter().filter(|c| c.vid == vid).collect()
+}
+
 /// Whether the user's ignore list contains this (vid, pid).
 pub fn is_ignored(vid: u16, pid: u16) -> bool {
     ignored_devices().contains(&(vid, pid))
