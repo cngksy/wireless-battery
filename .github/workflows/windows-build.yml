@@ -35,6 +35,10 @@ jobs:
           Set-Location rust
           cargo test --locked
           if ($LASTEXITCODE -ne 0) { throw 'cargo test failed.' }
+          # Opens the settings menus in every language; alone, because it switches the language.
+          $env:MENU_SCREENSHOTS = "$PWD\target\setup-screenshots\menus"
+          cargo test --locked menus_fit_every_language -- --ignored
+          if ($LASTEXITCODE -ne 0) { throw 'The settings menus do not fit.' }
 
       - name: Build Wireless Battery and installer
         shell: powershell

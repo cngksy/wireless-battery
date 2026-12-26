@@ -67,6 +67,11 @@ const PLACE_RIGHT_PAD: i32 = 6;
 const PLACE_CHECK_GAP: i32 = 4;
 /// Optical ink width of ✓ (glyph advance is wider than the visible mark).
 const PLACE_CHECK_W: i32 = 9;
+/// Space after a display name and around a Left / Right / Off label.
+const PLACE_LABEL_GAP: i32 = 8;
+/// Submenu arrow of a settings row, and the space before it.
+const ARROW_W: i32 = 12;
+const ARROW_GAP: i32 = 8;
 /// Gap between flyout ↔ settings ↔ monitors so each window's drop shadow can show.
 const CASCADE_GAP: i32 = 4;
 const OUTSIDE_TIMER: usize = 1;
@@ -787,10 +792,75 @@ fn draw_soft_edge(hdc: HDC, client: RECT) {
     }
 }
 
-fn settings_panel_height() -> i32 {
-    // Widget/monitors/startup/light/language/low-battery + Copy report / Updates / Exit.
-    // Rows sit flush with the panel edges (no extra top/bottom pad).
-    9 * s(ACTION)
+struct SettingsRow {
+    item: SettingsItem,
+    label: String,
+    checked: bool,
+    expandable: bool,
+    is_check: bool,
+    enabled: bool,
+    /// Mint text.
+    accent: bool,
+}
+
+/// The rows of the settings panel, top to bottom; its size and its painting both come from here.
+fn settings_rows(view: &View) -> Vec<SettingsRow> {
+    let settings = &view.settings;
+    let row = |item, label| SettingsRow { item, label, checked: false, expandable: false, is_check: false, enabled: true, accent: false };
+    let check = |item, label, checked| SettingsRow { checked, is_check: true, ..row(item, label) };
+    let update_label = if settings.update_ready { tr("Install update") } else { tr("Check for updates...") };
+    vec![
+        SettingsRow { expandable: true, ..row(SettingsItem::ShowWidgetOn, tr("Show widget on")) },
+        check(SettingsItem::ToggleWidget, tr("Show on the taskbar"), settings.widget),
+        check(SettingsItem::ToggleStartup, tr("Start with Windows"), settings.startup),
+        check(SettingsItem::ToggleLight, tr("Light mode"), settings.light),
+        check(SettingsItem::ToggleOffline, tr("Show offline devices on the taskbar"), settings.show_offline),
+        SettingsRow {
+            accent: true,
+            ..row(SettingsItem::CycleLowBattery, format!("{}: {}%", tr("Low Battery Notification"), view.low_battery))
+        },
+        SettingsRow { enabled: !settings.busy, ..row(SettingsItem::CopyDeviceReport, tr("Copy device report")) },
+        SettingsRow { expandable: true, ..row(SettingsItem::ShowLanguage, tr("Language")) },
+        SettingsRow { enabled: !settings.busy, ..row(SettingsItem::CheckUpdates, update_label) },
+        row(SettingsItem::Exit, tr("Exit")),
+    ]
+}
+
+fn is_toggle(row: &SettingsRow) -> bool {
+    row.is_check && !row.expandable
+}
+
+/// Runs `measure` with a screen DC that has `font` selected, then frees both.
+fn with_font<T>(font: HFONT, measure: impl FnOnce(HDC) -> T) -> T {
+    unsafe {
+        let hdc = GetDC(None);
+        let previous = SelectObject(hdc, font.into());
+        let result = measure(hdc);
+        let _ = SelectObject(hdc, previous);
+        let _ = DeleteObject(font.into());
+        let _ = ReleaseDC(None, hdc);
+        result
+    }
+}
+
+/// Client size of the settings panel: wide enough for every label in the current language, with the
+/// ✓ column and the submenu arrow. Rows sit flush with the panel edges (no extra top/bottom pad).
+fn settings_panel_size(view: &View) -> (i32, i32) {
+    let rows = settings_rows(view);
+    let body = ui_fonts::ui_regular(-s(13));
+    let mut width = with_font(body, |hdc| {
+        let toggles = rows.iter().filter(|row| is_toggle(row)).map(|row| row.label.as_str());
+        let checks = check_column_x(hdc, body, toggles) + measure_text(hdc, "✓") + s(PAD);
+        rows.iter()
+            .map(|row| s(PAD) * 2 + measure_text(hdc, &row.label) + if row.expandable { s(ARROW_GAP + ARROW_W) } else { 0 })
+            .fold(checks, i32::max)
+    });
+    // Light mode paints the accent row semibold.
+    let accent = with_font(ui_fonts::ui_semibold(-s(13)), |hdc| {
+        rows.iter().filter(|row| row.accent).map(|row| measure_text(hdc, &row.label)).max().unwrap_or(0)
+    });
+    width = width.max(accent + s(PAD) * 2).max(s(SETTINGS_WIDTH));
+    (width, rows.len() as i32 * s(ACTION))
 }
 
 fn monitors_panel_height(monitor_count: usize) -> i32 {
@@ -798,18 +868,64 @@ fn monitors_panel_height(monitor_count: usize) -> i32 {
     monitor_count.max(1) as i32 * s(ACTION)
 }
 
-fn monitors_panel_width() -> i32 {
-    // Label column + three equal place cells (min) + trailing inset.
+fn monitor_label(monitor: &MonitorChoice) -> String {
+    if monitor.connected {
+        monitor.label.clone()
+    } else {
+        format!("{} ({})", monitor.label, tr("disconnected"))
+    }
+}
+
+/// Width of the label column: the longest display name, "(disconnected)" included.
+fn monitors_label_width(settings: &SettingsState) -> i32 {
+    with_font(ui_fonts::ui_regular(-s(12)), |hdc| {
+        let longest = settings.monitors.iter().map(|monitor| measure_text(hdc, &monitor_label(monitor))).max().unwrap_or(0);
+        (s(PAD) + longest + s(PLACE_LABEL_GAP)).max(s(PLACE_LABEL_MIN))
+    })
+}
+
+fn monitors_panel_width(settings: &SettingsState) -> i32 {
+    // Label column + three equal place cells (room for the ✓) + trailing inset.
     // Keep at least as wide as the prior cascade so the panel does not shrink.
-    (s(PLACE_LABEL_MIN) + s(PLACE_CELL_W) * 3 + s(PLACE_RIGHT_PAD)).max(s(SETTINGS_WIDTH + 36))
+    let cell = with_font(ui_fonts::ui_regular(-s(12)), |hdc| {
+        ["Left", "Right", "Off"].iter().map(|label| measure_text(hdc, &tr(label))).max().unwrap_or(0)
+    }) + s(PLACE_CHECK_GAP + PLACE_CHECK_W + PLACE_LABEL_GAP);
+    (monitors_label_width(settings) + cell.max(s(PLACE_CELL_W)) * 3 + s(PLACE_RIGHT_PAD)).max(s(SETTINGS_WIDTH + 36))
+}
+
+/// Row height of the language list: lower than elsewhere when the whole list would not fit the screen.
+fn language_row_height(choice_count: usize) -> i32 {
+    let mut flyout = RECT::default();
+    let _ = unsafe { GetWindowRect(WINDOW.get(), &mut flyout) };
+    let area = work_area_at(POINT { x: (flyout.left + flyout.right) / 2, y: (flyout.top + flyout.bottom) / 2 });
+    let fits = (area.bottom - area.top - 16) / choice_count.max(1) as i32;
+    fits.clamp(s(18), s(ACTION))
 }
 
 fn languages_panel_height(choice_count: usize) -> i32 {
-    choice_count.max(1) as i32 * s(ACTION)
+    choice_count.max(1) as i32 * language_row_height(choice_count)
 }
 
-fn languages_panel_width() -> i32 {
-    s(SETTINGS_WIDTH)
+fn languages_panel_width(choices: &[(String, String)]) -> i32 {
+    let body = ui_fonts::ui_regular(-s(13));
+    with_font(body, |hdc| {
+        let names = choices.iter().map(|(_, name)| name.as_str());
+        (check_column_x(hdc, body, names) + measure_text(hdc, "✓") + s(PAD)).max(s(SETTINGS_WIDTH))
+    })
+}
+
+/// Gives an open cascade a new client size and keeps it beside `parent`.
+fn fit_cascade(window: HWND, parent: HWND, client_w: i32, client_h: i32) {
+    unsafe {
+        let (mut old, mut parent_rect) = (RECT::default(), RECT::default());
+        if GetWindowRect(window, &mut old).is_err() || GetWindowRect(parent, &mut parent_rect).is_err() { return }
+        let mut outer = RECT { left: 0, top: 0, right: client_w, bottom: client_h };
+        let _ = AdjustWindowRectEx(&mut outer, WS_POPUP, false, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE);
+        let (width, height) = (outer.right - outer.left, outer.bottom - outer.top);
+        let (x, y) = place_beside(parent_rect, width, height, old.top, cascade_prefer_right());
+        let _ = SetWindowPos(window, None, x, y, width, height, SWP_NOACTIVATE | SWP_NOZORDER);
+        let _ = InvalidateRect(Some(window), None, false);
+    }
 }
 
 fn paint(window: HWND, readings: &[DeviceStatus], hidden: &BTreeSet<String>, low_battery: i32, _settings: &SettingsState) {
@@ -1962,7 +2078,7 @@ fn open_settings_panel() {
     if settings_is_open() { return }
     let parent = WINDOW.get();
     if parent.is_invalid() { return }
-    let Some(_view) = VIEW.with(|v| v.borrow().clone()) else { return };
+    let Some(view) = VIEW.with(|v| v.borrow().clone()) else { return };
     unsafe {
         // Cascades must receive their own mouse input — never keep capture on the flyout.
         if GetCapture() == parent { let _ = ReleaseCapture(); }
@@ -1970,8 +2086,7 @@ fn open_settings_panel() {
         if GetWindowRect(parent, &mut parent_rect).is_err() { return }
         let mut anchor = POINT { x: 0, y: SETTINGS_ROW_TOP.get() };
         let _ = ClientToScreen(parent, &mut anchor);
-        let client_w = s(SETTINGS_WIDTH);
-        let client_h = settings_panel_height();
+        let (client_w, client_h) = settings_panel_size(&view);
         let mut outer = RECT { left: 0, top: 0, right: client_w, bottom: client_h };
         let _ = AdjustWindowRectEx(&mut outer, WS_POPUP, false, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE);
         let width = outer.right - outer.left;
@@ -2004,7 +2119,7 @@ fn open_monitors_panel() {
         if GetWindowRect(settings, &mut parent_rect).is_err() { return }
         // Top-align with the settings panel / "Show widget on" first row (flush at y=0).
         let align_y = parent_rect.top;
-        let client_w = monitors_panel_width();
+        let client_w = monitors_panel_width(&view.settings);
         let client_h = monitors_panel_height(view.settings.monitors.len());
         let mut outer = RECT { left: 0, top: 0, right: client_w, bottom: client_h };
         let _ = AdjustWindowRectEx(&mut outer, WS_POPUP, false, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE);
@@ -2051,7 +2166,7 @@ fn open_languages_panel() {
         if GetWindowRect(settings, &mut parent_rect).is_err() { return }
         let mut anchor = POINT { x: 0, y: LANGUAGE_ROW_TOP.get() };
         let _ = ClientToScreen(settings, &mut anchor);
-        let client_w = languages_panel_width();
+        let client_w = languages_panel_width(&choices);
         let client_h = languages_panel_height(choices.len());
         let mut outer = RECT { left: 0, top: 0, right: client_w, bottom: client_h };
         let _ = AdjustWindowRectEx(&mut outer, WS_POPUP, false, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE);
@@ -2123,33 +2238,12 @@ fn paint_settings(window: HWND) {
         let mut y = 0;
         let hover = SETTINGS_HOVER.get();
         let _ = expanded;
-        let low_label = format!("{}: {}%", tr("Low Battery Notification"), view.low_battery);
-        let update_label = if settings.update_ready {
-            tr("Install update")
-        } else {
-            tr("Check for updates...")
-        };
-        // item, label, checked, expandable, is_check, enabled, accent (mint)
-        let rows = [
-            (SettingsItem::ShowWidgetOn, tr("Show widget on"), false, true, false, true, false),
-            (SettingsItem::ToggleWidget, tr("Show on the taskbar"), settings.widget, false, true, true, false),
-            (SettingsItem::ToggleStartup, tr("Start with Windows"), settings.startup, false, true, true, false),
-            (SettingsItem::ToggleLight, tr("Light mode"), settings.light, false, true, true, false),
-            (SettingsItem::ToggleOffline, tr("Show offline devices on the taskbar"), settings.show_offline, false, true, true, false),
-            (SettingsItem::CycleLowBattery, low_label, false, false, false, true, true),
-            (SettingsItem::CopyDeviceReport, tr("Copy device report"), false, false, false, !settings.busy, false),
-            (SettingsItem::ShowLanguage, tr("Language"), false, true, false, true, false),
-            (SettingsItem::CheckUpdates, update_label, false, false, false, !settings.busy, false),
-            (SettingsItem::Exit, tr("Exit"), false, false, false, true, false),
-        ];
+        let rows = settings_rows(&view);
         // Shared ✓ column: after the longest toggle label (+ one space), so checks line up.
-        let check_x = check_column_x(
-            memory,
-            body,
-            rows.iter().filter(|(_, _, _, expandable, is_check, ..)| !*expandable && *is_check).map(|(_, label, ..)| label.as_str()),
-        );
+        let check_x = check_column_x(memory, body, rows.iter().filter(|row| is_toggle(row)).map(|row| row.label.as_str()));
         let cascade_right = settings.cascade_open_right;
-        for (index, (item, label, checked, expandable, is_check, enabled, accent)) in rows.into_iter().enumerate() {
+        for (index, row) in rows.into_iter().enumerate() {
+            let SettingsRow { item, label, checked, expandable, is_check, enabled, accent } = row;
             if matches!(item, SettingsItem::ShowLanguage) {
                 LANGUAGE_ROW_TOP.set(y);
             }
@@ -2164,7 +2258,7 @@ fn paint_settings(window: HWND) {
                 };
                 draw_settings_row(
                     memory, body, y, &label, checked, expandable, client.right,
-                    side_open, cascade_right, check_x,
+                    side_open, cascade_right, check_x, s(ACTION),
                 );
             } else {
                 let _ = SelectObject(memory, body.into());
@@ -2237,11 +2331,12 @@ fn draw_settings_row(
     open_side: bool,
     cascade_right: bool,
     check_x: i32,
+    row_h: i32,
 ) {
     unsafe {
         let _ = SelectObject(hdc, font.into());
         SetTextColor(hdc, COLORREF(theme().text));
-        let text_y = y + (s(ACTION) - s(13)) / 2;
+        let text_y = y + (row_h - s(13)) / 2;
         // Label fixed at PAD; ✓ at shared check_x (max toggle label + space); chevron far-right.
         let text = wide(label);
         let _ = TextOutW(hdc, s(PAD), text_y, &text);
@@ -2258,7 +2353,7 @@ fn draw_settings_row(
             } else {
                 ">"
             });
-            let _ = TextOutW(hdc, width - s(PAD) - s(12), text_y, &arrow);
+            let _ = TextOutW(hdc, width - s(PAD) - s(ARROW_W), text_y, &arrow);
         }
     }
 }
@@ -2447,9 +2542,8 @@ struct MonitorPlaceGrid {
 }
 
 impl MonitorPlaceGrid {
-    fn new(client_right: i32) -> Self {
+    fn new(client_right: i32, label_col: i32) -> Self {
         let row_h = s(ACTION);
-        let label_col = s(PLACE_LABEL_MIN);
         let trailing = s(PLACE_RIGHT_PAD);
         let avail = (client_right - label_col - trailing).max(s(PLACE_CELL_W) * 3);
         // Identical integer widths for all three choice columns.
@@ -2510,7 +2604,7 @@ fn paint_monitors(window: HWND) {
         let body = ui_fonts::ui_regular(-s(12));
         SetBkMode(memory, TRANSPARENT);
 
-        let grid = MonitorPlaceGrid::new(client.right);
+        let grid = MonitorPlaceGrid::new(client.right, monitors_label_width(settings));
         let mut hits = Vec::new();
         let hover = MONITOR_HOVER.get();
         let choices = [
@@ -2530,10 +2624,7 @@ fn paint_monitors(window: HWND) {
             let row_top = grid.row_top(index);
             let row_bottom = row_top + grid.row_h;
 
-            let mut label = monitor.label.clone();
-            if !monitor.connected {
-                label.push_str(&format!(" ({})", tr("disconnected")));
-            }
+            let label = monitor_label(monitor);
             let _ = SelectObject(memory, body.into());
             SetTextColor(memory, COLORREF(theme().text));
             let mut label_size = SIZE::default();
@@ -2734,22 +2825,23 @@ fn paint_languages(window: HWND) {
         let mut hits = Vec::new();
         let hover = LANGUAGE_HOVER.get();
         let check_x = check_column_x(memory, body, choices.iter().map(|(_, name)| name.as_str()));
+        let row_h = language_row_height(choices.len());
         for (index, (code, name)) in choices.into_iter().enumerate() {
-            let y = index as i32 * s(ACTION);
+            let y = index as i32 * row_h;
             let active = code.eq_ignore_ascii_case(selected.trim())
                 || (code == "auto" && wireless_battery::i18n::is_auto_choice(&selected));
             if hover == index {
-                fill_hover(memory, y, s(ACTION), client.right);
+                fill_hover(memory, y, row_h, client.right);
             } else if active {
-                fill_cell(memory, 0, y, client.right, y + s(ACTION), theme().selected);
+                fill_cell(memory, 0, y, client.right, y + row_h, theme().selected);
             }
             draw_settings_row(
                 memory, body, y, &name, active, false, client.right,
-                false, false, check_x,
+                false, false, check_x, row_h,
             );
             hits.push(SettingsHit {
                 top: y,
-                bottom: y + s(ACTION),
+                bottom: y + row_h,
                 left: 0,
                 right: 0,
                 item: SettingsItem::LanguagePick { index: index as u16 },
@@ -4428,34 +4520,137 @@ pub fn refresh_if_open(
         let _ = InvalidateRect(Some(hwnd), None, false);
         if settings_is_open() {
             let settings = SETTINGS_HWND.get();
-            let client_w = s(SETTINGS_WIDTH);
-            let client_h = settings_panel_height();
-            let mut outer = RECT { left: 0, top: 0, right: client_w, bottom: client_h };
-            let _ = AdjustWindowRectEx(&mut outer, WS_POPUP, false, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE);
-            let _ = SetWindowPos(
-                settings, None, 0, 0,
-                outer.right - outer.left, outer.bottom - outer.top,
-                SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
-            );
-            let _ = InvalidateRect(Some(settings), None, false);
-        }
-        if monitors_is_open() {
-            let _ = InvalidateRect(Some(MONITORS_HWND.get()), None, false);
-        }
-        if languages_is_open() {
-            let languages = LANGUAGES_HWND.get();
-            let choices = wireless_battery::i18n::language_menu_choices();
-            let client_w = languages_panel_width();
-            let client_h = languages_panel_height(choices.len());
-            let mut outer = RECT { left: 0, top: 0, right: client_w, bottom: client_h };
-            let _ = AdjustWindowRectEx(&mut outer, WS_POPUP, false, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE);
-            let _ = SetWindowPos(
-                languages, None, 0, 0,
-                outer.right - outer.left, outer.bottom - outer.top,
-                SWP_NOMOVE | SWP_NOACTIVATE | SWP_NOZORDER,
-            );
-            let _ = InvalidateRect(Some(languages), None, false);
+            if let Some(view) = VIEW.with(|v| v.borrow().clone()) {
+                let (client_w, client_h) = settings_panel_size(&view);
+                fit_cascade(settings, hwnd, client_w, client_h);
+                if monitors_is_open() {
+                    let monitors = &view.settings;
+                    fit_cascade(MONITORS_HWND.get(), settings, monitors_panel_width(monitors), monitors_panel_height(monitors.monitors.len()));
+                }
+                if languages_is_open() {
+                    let choices = wireless_battery::i18n::language_menu_choices();
+                    fit_cascade(LANGUAGES_HWND.get(), settings, languages_panel_width(&choices), languages_panel_height(choices.len()));
+                }
+            }
         }
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The window's pixels, top row first, as 0x00RRGGBB.
+    fn pixels(window: HWND) -> (i32, i32, Vec<u32>) {
+        unsafe {
+            let mut client = RECT::default();
+            GetClientRect(window, &mut client).unwrap();
+            let (w, h) = (client.right, client.bottom);
+            let hdc = GetDC(Some(window));
+            let memory = CreateCompatibleDC(Some(hdc));
+            let bitmap = CreateCompatibleBitmap(hdc, w, h);
+            let previous = SelectObject(memory, bitmap.into());
+            BitBlt(memory, 0, 0, w, h, Some(hdc), 0, 0, SRCCOPY).unwrap();
+            let _ = SelectObject(memory, previous);
+            let mut info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: w,
+                    biHeight: -h,
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            let mut out = vec![0u32; (w * h) as usize];
+            let lines = GetDIBits(memory, bitmap, 0, h as u32, Some(out.as_mut_ptr().cast()), &mut info, DIB_RGB_COLORS);
+            assert_eq!(lines, h);
+            let _ = DeleteObject(bitmap.into());
+            let _ = DeleteDC(memory);
+            let _ = ReleaseDC(Some(window), hdc);
+            out.iter_mut().for_each(|pixel| *pixel &= 0xFF_FFFF);
+            (w, h, out)
+        }
+    }
+
+    fn save(name: &str, (w, h, pixels): &(i32, i32, Vec<u32>)) {
+        let Ok(dir) = std::env::var("MENU_SCREENSHOTS") else { return };
+        let mut file = b"BM".to_vec();
+        for value in [54 + pixels.len() as u32 * 4, 0, 54, 40, *w as u32, (-h) as u32, 1 | 32 << 16, 0, 0, 0, 0, 0, 0] {
+            file.extend(value.to_le_bytes());
+        }
+        pixels.iter().for_each(|pixel| file.extend(pixel.to_le_bytes()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(std::path::Path::new(&dir).join(name), file).unwrap();
+    }
+
+    /// Nothing may be painted at the right edge: text that reaches it is cut off.
+    fn assert_right_edge_free(what: &str, (w, h, pixels): &(i32, i32, Vec<u32>)) {
+        for y in 0..*h {
+            let row = &pixels[(y * w) as usize..((y + 1) * w) as usize];
+            let edge = &row[(w - s(6)) as usize..];
+            assert!(edge.iter().all(|pixel| *pixel == edge[0]), "{what}: text reaches the right edge at y={y}");
+        }
+    }
+
+    /// Opens the real menus in every language. Ignored by default: it changes the process language
+    /// and needs a desktop. Run alone: cargo test menus_fit_every_language -- --ignored
+    #[test]
+    #[ignore]
+    fn menus_fit_every_language() {
+        let monitor = |number: &str, connected| MonitorChoice {
+            id: number.into(),
+            label: trf("Display {number}", &[("number", number)]),
+            placement: DisplayPlacement::Right,
+            connected,
+        };
+        for (code, _) in wireless_battery::i18n::available() {
+            wireless_battery::i18n::set_language(&code);
+            let (actions, _receiver) = mpsc::channel();
+            let settings = SettingsState {
+                widget: true,
+                startup: true,
+                light: false,
+                show_offline: true,
+                language: code.clone(),
+                monitors: vec![monitor("1", true), monitor("2", false)],
+                cascade_open_right: true,
+                update_ready: false,
+                busy: false,
+            };
+            open(HWND::default(), POINT { x: 10, y: 700 }, &[], &BTreeSet::new(), 25, settings, actions);
+            assert!(is_open());
+            for dpi in [96, 120, 144, 192] {
+                DPI.set(dpi);
+                close_settings_panel();
+                open_settings_panel();
+                let window = SETTINGS_HWND.get();
+                paint_settings(window);
+                let shot = pixels(window);
+                save(&format!("menu-{code}-{dpi}.bmp"), &shot);
+                assert_right_edge_free(&format!("{code} at {dpi} dpi"), &shot);
+                let hits = SETTINGS_HITS.take();
+                let last = hits.last().unwrap();
+                assert!(last.item == SettingsItem::Exit && last.bottom <= shot.1, "{code}: Exit is outside the menu");
+                SETTINGS_HITS.set(hits);
+
+                open_monitors_panel();
+                paint_monitors(MONITORS_HWND.get());
+                let shot = pixels(MONITORS_HWND.get());
+                save(&format!("displays-{code}-{dpi}.bmp"), &shot);
+                assert_right_edge_free(&format!("{code} displays at {dpi} dpi"), &shot);
+
+                open_languages_panel();
+                paint_languages(LANGUAGES_HWND.get());
+                let shot = pixels(LANGUAGES_HWND.get());
+                if code == "tr" { save(&format!("languages-{dpi}.bmp"), &shot); }
+                assert_right_edge_free(&format!("{code} languages at {dpi} dpi"), &shot);
+                let (mut list, area) = (RECT::default(), work_area_at(POINT { x: 10, y: 10 }));
+                unsafe { GetWindowRect(LANGUAGES_HWND.get(), &mut list).unwrap(); }
+                if dpi <= 144 { assert!(list.bottom <= area.bottom, "the language list leaves the screen at {dpi} dpi"); }
+            }
+            close();
+        }
+    }
+}
