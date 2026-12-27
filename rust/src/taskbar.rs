@@ -14,6 +14,7 @@ use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::Controls::*;
+use windows::Win32::UI::HiDpi::GetDpiForWindow;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{
     NIF_ICON, NIF_MESSAGE, NIF_SHOWTIP, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
@@ -27,6 +28,7 @@ use wireless_battery::{i18n::tr, tray_probe, ui_fonts, util::wide};
 const CLASS: PCWSTR = w!("WirelessBatteryController");
 const VIEW_CLASS: PCWSTR = w!("WirelessBatteryTaskbar");
 const NOTICE_CLASS: PCWSTR = w!("WirelessBatteryNotice");
+use crate::protocol::{self, Protocol, Spot};
 use crate::{chart, dpi, flyout, history, preferences::Preferences, strip, support, updater};
 const NOTICE_CORAL: [u8; 3] = [0xFF, 0x6B, 0x6B];
 const WM_PLACEMENT: u32 = WM_APP + 1;
@@ -93,6 +95,8 @@ thread_local! {
     static CONTROLLER: Cell<HWND> = Cell::new(HWND(std::ptr::null_mut()));
     static VIEWS: RefCell<Vec<View>> = const { RefCell::new(Vec::new()) };
     static DRAG: RefCell<Option<Drag>> = const { RefCell::new(None) };
+    /// Shares the room beside the clock with other widgets.
+    static PROTOCOL: RefCell<Option<Protocol>> = const { RefCell::new(None) };
     static NOTICE: Cell<HWND> = const { Cell::new(HWND(std::ptr::null_mut())) };
     static NOTICE_TEXT: RefCell<String> = const { RefCell::new(String::new()) };
     static NOTICE_DPI: Cell<i32> = const { Cell::new(96) };
@@ -417,6 +421,7 @@ unsafe fn run_window(demo: bool, updated: bool) {
             None, None, Some(instance.into()), None) else { return };
         crate::app_icon::apply_to_window(window);
         CONTROLLER.set(window);
+        PROTOCOL.set(Some(Protocol::start(window, WM_PLACEMENT)));
         crate::app_icon::apply_to_window(window);
         sync_tray_icon(window);
         SetTimer(Some(window), 1, 1000, None);
@@ -427,6 +432,7 @@ unsafe fn run_window(demo: bool, updated: bool) {
             let _ = TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+        drop(PROTOCOL.take());
     }
 }
 
@@ -573,8 +579,26 @@ unsafe fn sync_taskbars(readings: &[DeviceStatus], changed: bool) {
             (removed, views.clone())
         });
         for view in removed { view.destroy(); }
+        let wants = active.iter().filter_map(|view| Some((view.taskbar.0 as isize, protocol_width(view, readings)?))).collect();
+        PROTOCOL.with_borrow(|protocol| if let Some(protocol) = protocol { protocol.set_wants(wants) });
         for view in active { place(view, readings, changed); }
     }
+}
+
+/// Width of the strip (px at 100 %) for the other widgets, if it stands beside the clock.
+fn protocol_width(view: &View, readings: &[DeviceStatus]) -> Option<u32> {
+    let bar = view.taskbar;
+    if readings.is_empty() || bar_vertical(bar) { return None }
+    let display = monitor_name(bar)?;
+    let beside_clock = STATE.with(|state| {
+        let state = state.borrow();
+        let preferences = &state.as_ref()?.preferences;
+        Some(preferences.shows_on(&display) && !preferences.placement_for(&display).is_left())
+    })?;
+    let scale = dpi::effective_for_window(bar);
+    let width = readings.iter().map(|reading| strip::cell_width(reading, scale)).sum();
+    // The others count in the taskbar's own DPI, not in the one the strip is drawn with.
+    beside_clock.then(|| protocol::logical(width, unsafe { GetDpiForWindow(bar) }))
 }
 
 /// Whether another visible child of the taskbar lies above `window` where it is (`bounds`).
@@ -661,6 +685,21 @@ unsafe fn place(view: View, readings: &[DeviceStatus], changed: bool) {
                     tray_probe::TrayEdge::Known(edge) => fallback.map_or(edge, |safe| edge.min(safe)),
                     _ => fallback?,
                 };
+                let spot = PROTOCOL.with_borrow(|protocol| protocol.as_ref().map(|protocol| protocol.spot(bar)).unwrap_or_default());
+                match spot {
+                    Spot::Hidden => return None,
+                    Spot::At(gap) => {
+                        let x = edge - gap - width;
+                        return Some((
+                            POINT { x, y: bar_bounds.top },
+                            POINT { x: x - bar_bounds.left, y: 0 },
+                            SIZE { cx: width, cy: height },
+                            scale,
+                            false,
+                        ));
+                    }
+                    Spot::Unknown => {}
+                }
                 let gap = if view.primary { strip::scaled(4, scale) } else { -strip::scaled(5, scale) };
                 let x = edge - width + gap;
                 if x <= bar_bounds.left + (bar_bounds.right - bar_bounds.left) / 3 { return None }
