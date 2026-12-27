@@ -191,6 +191,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "taskbar-widgets"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80db577eee382db48737d9f1b6d65dbb86b4aba4776adcd4d731bbd8d96a68d5"
+dependencies = [
+ "windows-sys",
+]
+
+[[package]]
 name = "toml"
 version = "1.2.2+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -396,6 +405,7 @@ version = "2.2.3"
 dependencies = [
  "embed-resource",
  "serde_json",
+ "taskbar-widgets",
  "windows",
  "windows-future",
 ]

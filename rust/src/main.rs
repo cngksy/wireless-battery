@@ -1,6 +1,7 @@
 #![windows_subsystem = "windows"]
 
 mod taskbar;
+mod protocol;
 mod strip;
 mod dpi;
 mod remembered;
