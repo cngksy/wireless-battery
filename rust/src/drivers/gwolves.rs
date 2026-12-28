@@ -128,7 +128,67 @@ fn read(c: &HidColl, p: Proto, cable: bool) -> Option<Reading> {
     None
 }
 
+// mouse.fit, JM_027_840_3950: XVI=0 selects Compx even with IsNewProtocol=1.
+// getBatPer sends output ID 8 + 16 payload bytes. The WebHID response
+// excludes the ID; HidDev::read preserves nonzero IDs. No config writes.
+fn is_htx_interface(c: &HidColl) -> bool {
+    c.iface == 1
+        && c.page() == 0xFF02 && c.usage() == 2
+        && (c.in_len(), c.out_len(), c.feat_len()) == (17, 17, 0)
+}
+
+fn htx_request() -> [u8; 17] {
+    let mut q = [0u8; 17];
+    q[0] = 8;
+    q[1] = 4;
+    q[16] = 0x55u8.wrapping_sub(q[0] + q[1]);
+    q
+}
+
+fn htx_reply(r: &[u8]) -> Option<Reading> {
+    if r.len() != 17 || r[..2] != [8, 4] || r[6] > 100 || r[7] > 1 || r == htx_request() {
+        return None;
+    }
+    Some(Reading::Level(i32::from(r[6]), r[7] == 1))
+}
+
+// A USB data cable stops the receiver from answering. Prefer a live cable
+// reply, keep one history key and fall back to the receiver on a missed read.
+fn poll_htx(ctx: &mut PollContext, read: impl Fn(&HidColl) -> Option<Reading>) {
+    const CABLE: u16 = 0x2791;
+    const RECEIVER: u16 = 0x3850;
+    for pid in [CABLE, RECEIVER] {
+        if ctx.is_claimed(VID, pid) {
+            continue;
+        }
+        let colls = ctx.find(VID, pid, is_htx_interface);
+        if colls.is_empty() {
+            continue;
+        }
+        let cable = pid == CABLE;
+        let base = DeviceStatus {
+            key: "gwolves:3850".into(),
+            // The receiver PID is shared across models.
+            name: if cable { "G-Wolves HTX Mini" } else { "G-Wolves 2.4 GHz receiver" }.into(),
+            kind: DeviceKind::Mouse,
+            via: if cable { "USB cable" } else { "2.4 GHz receiver" }.into(),
+            hw: Some((VID, pid)),
+            grace_sec: 300,
+            ..Default::default()
+        };
+        let status = match colls.iter().find_map(&read) {
+            Some(Reading::Level(percent, charging)) => DeviceStatus { percent, charging, ..base },
+            _ if cable => continue,
+            _ => DeviceStatus { connected: false, ..base },
+        };
+        ctx.add(status, VID, pid);
+        ctx.claim(VID, RECEIVER);
+        break;
+    }
+}
+
 pub fn poll(ctx: &mut PollContext) {
+    poll_htx(ctx, |c| HidDev::open(c)?.ask(&htx_request(), 2500, htx_reply));
     for (pid, name, receiver, p, cable) in MODELS {
         if ctx.is_claimed(VID, pid) {
             continue;
@@ -159,6 +219,62 @@ pub fn poll(ctx: &mut PollContext) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn htx_collection() {
+        let mut c = HidColl { iface: 1, usage_page: 0xff02, usage_id: 2, input_len: 17, output_len: 17, ..Default::default() };
+        assert!(is_htx_interface(&c));
+        c.output_len = 0;
+        assert!(!is_htx_interface(&c));
+        c.output_len = 17;
+        c.usage_page = 0xff04;
+        assert!(!is_htx_interface(&c));
+    }
+
+    #[test]
+    fn htx_cable_and_receiver() {
+        let mut ctx = PollContext::default();
+        for pid in [0x3850, 0x2791] {
+            ctx.colls.push(HidColl {
+                vid: VID, pid, iface: 1, usage_page: 0xff02, usage_id: 2,
+                input_len: 17, output_len: 17, ..Default::default()
+            });
+        }
+        poll_htx(&mut ctx, |c| {
+            assert_eq!(c.pid, 0x2791);
+            htx_reply(&[8, 4, 0, 0, 0, 2, 95, 1, 15, 237, 0, 0, 0, 0, 0, 0, 235])
+        });
+        assert_eq!(ctx.out.len(), 1);
+        let wired = ctx.out.pop().unwrap();
+        assert!(wired.charging && wired.percent == 95 && wired.via == "USB cable");
+        assert!(ctx.is_claimed(VID, 0x3850));
+
+        ctx.claimed.clear();
+        poll_htx(&mut ctx, |c| (c.pid == 0x3850).then_some(Reading::Level(60, false)));
+        assert_eq!(ctx.out.len(), 1);
+        assert_eq!(ctx.out[0].key, wired.key);
+        assert!(!ctx.out[0].charging && ctx.out[0].percent == 60);
+    }
+
+    #[test]
+    fn htx_status() {
+        let mut r = htx_request();
+        assert_eq!(r[16], 0x49);
+        assert_eq!(htx_reply(&r), None); // local echo is not a 0% result
+        r[6] = 83;
+        assert_eq!(htx_reply(&r), Some(Reading::Level(83, false)));
+        r[7] = 1;
+        assert_eq!(htx_reply(&r), Some(Reading::Level(83, true)));
+        assert_eq!(htx_reply(&r[..16]), None);
+        r[6] = 101;
+        assert_eq!(htx_reply(&r), None);
+        r[6] = 34;
+        r[1] = 5;
+        assert_eq!(htx_reply(&r), None);
+        r[1] = 4;
+        r[0] = 9;
+        assert_eq!(htx_reply(&r), None);
+    }
 
     #[test]
     fn replies() {
