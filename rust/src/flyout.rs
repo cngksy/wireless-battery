@@ -41,6 +41,9 @@ const DIALOG_BTN_H: i32 = 32;
 const DIALOG_BTN_W: i32 = 88;
 const ROW: i32 = 62;
 const ACTION: i32 = 42;
+/// Rows of the Settings panel. The row list has this length as its type, so a new row that is not
+/// counted here does not compile (it would cut off the last one, Exit).
+const SETTINGS_ROWS: usize = 10;
 const HEADER: i32 = 46;
 const FOOTER: i32 = 46;
 const PAD: i32 = 12;
@@ -788,9 +791,8 @@ fn draw_soft_edge(hdc: HDC, client: RECT) {
 }
 
 fn settings_panel_height() -> i32 {
-    // Widget/monitors/startup/light/language/low-battery + Copy report / Updates / Exit.
     // Rows sit flush with the panel edges (no extra top/bottom pad).
-    9 * s(ACTION)
+    SETTINGS_ROWS as i32 * s(ACTION)
 }
 
 fn monitors_panel_height(monitor_count: usize) -> i32 {
@@ -2130,7 +2132,7 @@ fn paint_settings(window: HWND) {
             tr("Check for updates...")
         };
         // item, label, checked, expandable, is_check, enabled, accent (mint)
-        let rows = [
+        let rows: [(SettingsItem, String, bool, bool, bool, bool, bool); SETTINGS_ROWS] = [
             (SettingsItem::ShowWidgetOn, tr("Show widget on"), false, true, false, true, false),
             (SettingsItem::ToggleWidget, tr("Show on the taskbar"), settings.widget, false, true, true, false),
             (SettingsItem::ToggleStartup, tr("Start with Windows"), settings.startup, false, true, true, false),
