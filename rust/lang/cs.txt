@@ -159,6 +159,7 @@ Use the device's own name = Použít vlastní název zařízení
 Warn at 5% (notification) = Upozornit při 5% (oznámení)
 Wed = st
 Windows language = Jazyk Windows
+Replug the dongle: no response = Znovu připojte dongle: neodpovídá
 asleep = uspáno
 asleep, last known level = uspáno, poslední známý stav
 charging = nabíjí se

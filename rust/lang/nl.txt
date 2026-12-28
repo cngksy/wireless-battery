@@ -159,6 +159,7 @@ Use the device's own name = Eigen naam van het apparaat gebruiken
 Warn at 5% (notification) = Waarschuwen bij 5% (melding)
 Wed = wo
 Windows language = Windows-taal
+Replug the dongle: no response = Sluit de dongle opnieuw aan: reageert niet
 asleep = slaapstand
 asleep, last known level = slaapstand, laatst bekend niveau
 charging = opladen

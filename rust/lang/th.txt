@@ -159,6 +159,7 @@ Use the device's own name = ใช้ชื่อเดิมของอุป�
 Warn at 5% (notification) = เตือนที่ 5% (การแจ้งเตือน)
 Wed = พ.
 Windows language = ภาษาของ Windows
+Replug the dongle: no response = เสียบดองเกิลใหม่: ไม่ตอบสนอง
 asleep = พักเครื่อง
 asleep, last known level = พักเครื่อง ระดับล่าสุดที่ทราบ
 charging = กำลังชาร์จ

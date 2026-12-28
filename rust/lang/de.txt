@@ -159,6 +159,7 @@ Use the device's own name = Eigenen Namen des Geräts verwenden
 Warn at 5% (notification) = Bei 5% warnen (Benachrichtigung)
 Wed = Mi
 Windows language = Windows-Sprache
+Replug the dongle: no response = Dongle neu einstecken: keine Antwort
 asleep = im Ruhezustand
 asleep, last known level = im Ruhezustand, zuletzt bekannter Stand
 charging = lädt

@@ -633,6 +633,9 @@ fn battery_tier_color(percent: i32) -> [u8; 3] {
 }
 
 fn status_line(reading: &DeviceStatus, low: bool) -> String {
+    if reading.stuck {
+        return tr(wireless_battery::device::STUCK);
+    }
     let hist = history::load(&reading.key);
     let eta = estimate::time_left_label(
         &hist,

@@ -119,6 +119,8 @@ pub struct DeviceStatus {
     pub charging: bool,
     /// On power and fully charged.
     pub full: bool,
+    /// The receiver is plugged in but answers nothing, not even about itself, until it is replugged.
+    pub stuck: bool,
     pub asleep: bool,
     /// false: receiver present, device switched off.
     pub connected: bool,
@@ -146,6 +148,7 @@ impl Default for DeviceStatus {
             dock_percent: None,
             charging: false,
             full: false,
+            stuck: false,
             asleep: false,
             connected: true,
             millivolts: 0,
@@ -159,6 +162,9 @@ impl Default for DeviceStatus {
 impl DeviceStatus {
     /// Short status text, e.g. "93%", "45% ⚡", "Full ✓", "?".
     pub fn status_text(&self) -> String {
+        if self.stuck {
+            return crate::i18n::tr(STUCK);
+        }
         if !self.connected {
             return crate::i18n::tr("disconnected");
         }
@@ -208,7 +214,9 @@ impl DeviceStatus {
 
     /// "32%, charging" / "100%, fully charged" / "32%, on battery" - for menus and tooltips.
     pub fn charge_text(&self) -> String {
-        let state = if !self.connected {
+        let state = if self.stuck {
+            STUCK
+        } else if !self.connected {
             n_("disconnected")
         } else if self.is_full() {
             n_("fully charged")
@@ -223,6 +231,9 @@ impl DeviceStatus {
         format!("{}, {}", level, crate::i18n::tr(state))
     }
 }
+
+/// Status of a device whose receiver is stuck; starts with what helps.
+pub const STUCK: &str = n_("Replug the dongle: no response");
 
 /// Connection names drivers use, translated where they are shown.
 pub const CONNECTIONS: [&str; 10] = [
@@ -531,6 +542,11 @@ pub fn retain_missing_device(previous: DeviceStatus, missed: u8, plugged: bool) 
     })
 }
 
+/// Keeps a previously shown device whose receiver is stuck: last level, dimmed, with the reason.
+pub fn retain_stuck_device(previous: DeviceStatus) -> DeviceStatus {
+    DeviceStatus { stuck: true, asleep: true, connected: true, charging: false, full: false, ..previous }
+}
+
 /// Whether a HID product (vid, pid) was present in the latest device enumeration.
 pub fn hid_present(id: (u16, u16)) -> bool {
     let cache = HID_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -735,6 +751,18 @@ pub fn dump_hid_collections() -> String {
 mod missing_tests {
     use super::*;
     const RX: Option<(u16, u16)> = Some((0x046D, 0xC543));
+
+    #[test]
+    fn a_stuck_receiver_is_named_instead_of_asleep() {
+        let live = DeviceStatus { percent: 95, charging: true, ..Default::default() };
+        let kept = retain_stuck_device(live);
+        assert!(kept.stuck && kept.asleep && !kept.charging && kept.percent == 95);
+        assert_eq!(kept.status_text(), crate::i18n::tr(STUCK));
+        assert!(kept.charge_text().ends_with(&crate::i18n::tr(STUCK)));
+        // The next quiet poll that is not stuck shows the usual state again.
+        let later = retain_missing_device(DeviceStatus { stuck: false, ..kept }, 2, true).unwrap();
+        assert!(!later.stuck && later.asleep);
+    }
 
     #[test]
     fn weaker_bud_is_shown() {

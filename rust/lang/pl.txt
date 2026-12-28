@@ -159,6 +159,7 @@ Use the device's own name = Użyj własnej nazwy urządzenia
 Warn at 5% (notification) = Ostrzegaj przy 5% (powiadomienie)
 Wed = śr
 Windows language = Język systemu Windows
+Replug the dongle: no response = Podłącz odbiornik ponownie: brak odpowiedzi
 asleep = uśpione
 asleep, last known level = uśpione, ostatni znany poziom
 charging = ładowanie

@@ -159,6 +159,7 @@ Use the device's own name = 장치 고유 이름 사용
 Warn at 5% (notification) = 5%에서 경고(알림)
 Wed = 수
 Windows language = Windows 언어
+Replug the dongle: no response = 동글을 다시 꽂으세요: 응답 없음
 asleep = 절전 중
 asleep, last known level = 절전 중, 마지막으로 확인된 잔량
 charging = 충전 중

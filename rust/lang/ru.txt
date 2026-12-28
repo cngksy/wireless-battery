@@ -159,6 +159,7 @@ Use the device's own name = Использовать собственное им
 Warn at 5% (notification) = Предупреждать при 5% (уведомление)
 Wed = ср
 Windows language = Язык Windows
+Replug the dongle: no response = Переподключите донгл: нет ответа
 asleep = спит
 asleep, last known level = спит, последний известный уровень
 charging = заряжается
