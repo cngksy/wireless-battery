@@ -159,6 +159,7 @@ Use the device's own name = Använd enhetens eget namn
 Warn at 5% (notification) = Varna vid 5% (meddelande)
 Wed = ons
 Windows language = Windows-språk
+Replug the dongle: no response = Sätt i dongeln igen: svarar inte
 asleep = viloläge
 asleep, last known level = viloläge, senast kända nivå
 charging = laddar

@@ -159,6 +159,7 @@ Use the device's own name = Dùng tên gốc của thiết bị
 Warn at 5% (notification) = Cảnh báo ở 5% (thông báo)
 Wed = T4
 Windows language = Ngôn ngữ của Windows
+Replug the dongle: no response = Cắm lại dongle: không phản hồi
 asleep = đang ngủ
 asleep, last known level = đang ngủ, mức pin cuối cùng đã biết
 charging = đang sạc

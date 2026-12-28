@@ -159,6 +159,7 @@ Use the device's own name = Az eszköz saját nevének használata
 Warn at 5% (notification) = Figyelmeztetés 5%-nál (értesítés)
 Wed = Sze
 Windows language = Windows nyelve
+Replug the dongle: no response = Dugja be újra a dongle-t: nem válaszol
 asleep = alvó
 asleep, last known level = alvó, utolsó ismert szint
 charging = töltés

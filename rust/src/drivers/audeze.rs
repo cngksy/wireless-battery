@@ -15,7 +15,13 @@
 //!
 //! The input report is polled every 50 ms for up to 1.25 s, like Audeze's app does; Audeze HQ polls
 //! the same dongle and can take a reply, so the read is tried up to three times. No reply: the
-//! headset is off. Only this read is sent.
+//! headset is off.
+//!
+//! A Maxwell dongle can get stuck: it keeps playing audio but answers every request with an empty
+//! report until it is replugged (HeadsetControl issues #460 and #573; seen on a 4B29 dongle after the
+//! headset was switched on). It then does not answer about itself either, which tells it from a
+//! headset that is off. So after a failed read the dongle is asked for its own firmware version:
+//!   request 05 5A 03 00 07 1C 00 on route 00, answered in about 50 ms (4B29: v1.0.2.59)
 //!
 //! No reply carries a charging flag. On a USB-C data cable the headset shows up as a USB device of
 //! its own, next to the dongle, and charges: its presence is the charging state (found by
@@ -42,6 +48,7 @@ const MODELS: [(u16, &str); 4] = [
 ];
 const ROUTE_DONGLE: u8 = 0x80;
 const ROUTE_CABLE: u8 = 0x00;
+const ROUTE_DONGLE_ITSELF: u8 = 0x00;
 const ATTEMPTS: usize = 3;
 const REPLY_MS: u64 = 1250;
 const POLL_MS: u64 = 50;
@@ -113,6 +120,38 @@ fn read(c: &HidColl, route: u8) -> Option<i32> {
     None
 }
 
+/// Whether the dongle answers a question about itself; None when it could not be asked. Any message
+/// counts: another program may have taken the reply meant for this one.
+fn dongle_answers(c: &HidColl) -> Option<bool> {
+    let d = HidDev::open(c)?;
+    for _ in 0..2 {
+        if !d.write(&[0x06, 0x07, ROUTE_DONGLE_ITSELF, 0x05, 0x5A, 0x03, 0x00, 0x07, 0x1C, 0x00]) {
+            return None;
+        }
+        let end = Deadline::in_ms(REPLY_MS);
+        while !end.passed() {
+            sleep_ms(POLL_MS);
+            if !fragment(&d.get_input_report(0x07)?).is_empty() {
+                return Some(true);
+            }
+        }
+    }
+    Some(false)
+}
+
+/// A dongle that just connected may be silent for a moment; it only counts as stuck after this long.
+const STUCK_AFTER: Duration = Duration::from_secs(45);
+static SILENT_SINCE: Mutex<Option<HashMap<u16, Instant>>> = Mutex::new(None);
+
+/// Notes whether the dongle is silent now; true once it has been for STUCK_AFTER.
+fn is_stuck(silent_since: &mut HashMap<u16, Instant>, pid: u16, silent: bool, now: Instant) -> bool {
+    if !silent {
+        silent_since.remove(&pid);
+        return false;
+    }
+    now.duration_since(*silent_since.entry(pid).or_insert(now)) >= STUCK_AFTER
+}
+
 /// Estimates from the level alone whether the headset is on a charger.
 #[derive(Default)]
 pub struct Trend {
@@ -159,7 +198,12 @@ fn is_control(c: &HidColl) -> bool {
 
 pub fn poll(ctx: &mut PollContext) {
     // From all devices: a quick read's context holds the dongle only.
-    let wired: Vec<HidColl> = crate::device::colls_of_vendor(VID).into_iter().filter(|c| dongle_of_cable(c.pid).is_some()).collect();
+    let present = crate::device::colls_of_vendor(VID);
+    // Unplugging a dongle ends its silence: after a replug it gets the full time to start.
+    if let Some(silent_since) = SILENT_SINCE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        silent_since.retain(|pid, _| present.iter().any(|c| c.pid == *pid));
+    }
+    let wired: Vec<HidColl> = present.into_iter().filter(|c| dongle_of_cable(c.pid).is_some()).collect();
     for (pid, name) in MODELS {
         if ctx.is_claimed(VID, pid) {
             continue;
@@ -191,6 +235,8 @@ pub fn poll(ctx: &mut PollContext) {
                 pid & 0xFFF0 == 0x4B20 && level.is_some_and(|level| trends.entry(pid).or_default().update(Instant::now(), level))
             }
         };
+        let silent = linked && level.is_none() && colls.first().and_then(dongle_answers) == Some(false);
+        let stuck = is_stuck(SILENT_SINCE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_default(), pid, silent, Instant::now());
         ctx.add(
             DeviceStatus {
                 key: format!("audeze:{}", hex4(pid)),
@@ -201,6 +247,7 @@ pub fn poll(ctx: &mut PollContext) {
                 charging,
                 full: charging && level == Some(100),
                 connected: level.is_some(),
+                stuck,
                 hw: Some((VID, source)),
                 grace_sec: 60,
                 ..Default::default()
@@ -279,6 +326,18 @@ mod tests {
             assert_eq!(trend.update(at(32), level), still);
             assert!(!trend.update(at(33), level - 2));
         }
+    }
+
+    #[test]
+    fn a_dongle_is_stuck_only_after_staying_silent() {
+        let (mut silent_since, start) = (HashMap::new(), Instant::now());
+        let at = |seconds| start + Duration::from_secs(seconds);
+        assert!(!is_stuck(&mut silent_since, 0x4B29, true, at(0)));
+        assert!(!is_stuck(&mut silent_since, 0x4B29, true, at(3)));
+        assert!(is_stuck(&mut silent_since, 0x4B29, true, at(60)));
+        // One answer ends it, and the wait starts over.
+        assert!(!is_stuck(&mut silent_since, 0x4B29, false, at(120)));
+        assert!(!is_stuck(&mut silent_since, 0x4B29, true, at(180)));
     }
 
     #[test]

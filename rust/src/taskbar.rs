@@ -183,6 +183,7 @@ impl Tooltips {
                 let name = &reading.name;
                 let level = strip::label(reading);
                 let state = if reading.charging && (reading.connected || reading.asleep) { tr("Charging") }
+                    else if reading.stuck { tr(device::STUCK) }
                     else if reading.asleep { tr("asleep") }
                     else if !reading.connected { tr("disconnected") }
                     else { String::new() };
@@ -260,6 +261,7 @@ impl State {
     fn receive(&mut self) -> bool {
         match self.pending.as_ref().map(Receiver::try_recv) {
             Some(Ok(incoming)) => {
+                let stuck: Vec<String> = incoming.iter().filter(|d| d.stuck).map(|d| d.key.clone()).collect();
                 let mut observed: Vec<_> = incoming.into_iter().filter(|d| d.percent >= 0 || !d.level_text.is_empty()).collect();
                 crate::compatible::collapse_duplicates(&mut observed);
                 for current in &observed { self.misses.remove(&current.key); }
@@ -269,7 +271,10 @@ impl State {
                     if observed.iter().any(|reading| crate::compatible::same_physical_device(reading, &previous)) {
                         continue;
                     }
-                    if !observed.iter().any(|reading| reading.key == previous.key) {
+                    if stuck.contains(&previous.key) {
+                        observed.push(device::retain_stuck_device(previous));
+                    } else if !observed.iter().any(|reading| reading.key == previous.key) {
+                        let previous = DeviceStatus { stuck: false, ..previous };
                         let missed = self.misses.entry(previous.key.clone()).or_default();
                         *missed = missed.saturating_add(1);
                         // Receiver still there → asleep; hardware gone → keep gray as disconnected.

@@ -161,6 +161,7 @@ Use the device's own name = Use the device's own name
 Warn at 5% (notification) = Warn at 5% (notification)
 Wed = Wed
 Windows language = Windows language
+Replug the dongle: no response = Replug the dongle: no response
 asleep = asleep
 asleep, last known level = asleep, last known level
 charging = charging

@@ -159,6 +159,7 @@ Use the device's own name = 使用设备自己的名称
 Warn at 5% (notification) = 电量 5% 时提醒（通知）
 Wed = 周三
 Windows language = Windows 语言
+Replug the dongle: no response = 请重新插拔接收器：无响应
 asleep = 睡眠中
 asleep, last known level = 睡眠中，最后已知电量
 charging = 充电中

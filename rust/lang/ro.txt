@@ -261,6 +261,7 @@ Widget position = Poziția widgetului
 Windows language = Limba Windows
 Wireless adapter = Adaptor wireless
 about {time} left = aproximativ {time} rămase
+Replug the dongle: no response = Reconectați adaptorul: nu răspunde
 asleep = în repaus
 asleep, last known level = în repaus, ultimul nivel cunoscut
 charging = se încarcă

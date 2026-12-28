@@ -159,6 +159,7 @@ Use the device's own name = デバイス本来の名前を使う
 Warn at 5% (notification) = 5% で警告 (通知)
 Wed = 水
 Windows language = Windows の言語
+Replug the dongle: no response = ドングルを挿し直してください（応答なし）
 asleep = スリープ中
 asleep, last known level = スリープ中、最後に確認した残量
 charging = 充電中

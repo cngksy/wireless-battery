@@ -159,6 +159,7 @@ Use the device's own name = Usa il nome proprio del dispositivo
 Warn at 5% (notification) = Avvisa al 5% (notifica)
 Wed = mer
 Windows language = Lingua di Windows
+Replug the dongle: no response = Ricollega il dongle: non risponde
 asleep = in standby
 asleep, last known level = in standby, ultimo livello noto
 charging = in carica

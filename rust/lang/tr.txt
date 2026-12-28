@@ -159,6 +159,7 @@ Use the device's own name = Cihazın kendi adını kullan
 Warn at 5% (notification) = %5'te uyar (bildirim)
 Wed = Çar
 Windows language = Windows dili
+Replug the dongle: no response = Dongle'ı yeniden takın: yanıt yok
 asleep = uykuda
 asleep, last known level = uykuda, bilinen son seviye
 charging = şarj oluyor

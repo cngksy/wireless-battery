@@ -159,6 +159,7 @@ Use the device's own name = Pakai nama asli perangkat
 Warn at 5% (notification) = Peringatkan pada 5% (notifikasi)
 Wed = Rab
 Windows language = Bahasa Windows
+Replug the dongle: no response = Pasang ulang dongle: tidak merespons
 asleep = tidur
 asleep, last known level = tidur, level terakhir yang diketahui
 charging = mengisi daya
