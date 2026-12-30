@@ -10,6 +10,7 @@ use windows::Win32::Graphics::Dwm::{
     DWMNCRP_ENABLED, DWMNCRENDERINGPOLICY, DWMWA_NCRENDERING_POLICY, DWMWA_WINDOW_CORNER_PREFERENCE,
     DWMWCP_ROUND, DWM_WINDOW_CORNER_PREFERENCE, DwmSetWindowAttribute,
 };
+use windows::Win32::Devices::Display::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -98,6 +99,10 @@ thread_local! {
     static NOTICE_DPI: Cell<i32> = const { Cell::new(96) };
     /// Shell_NotifyIcon is present while the taskbar strip is hidden ("Show on the taskbar" off).
     static TRAY_VISIBLE: Cell<bool> = const { Cell::new(false) };
+    /// Since when no taskbar shows the strip; None while one does.
+    static STRIP_HIDDEN_SINCE: Cell<Option<Instant>> = const { Cell::new(None) };
+    /// The monitors `remember_monitors` last saw.
+    static LAST_DISPLAYS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
 fn window_key(window: HWND) -> isize { window.0 as isize }
@@ -477,6 +482,7 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                     let warning = if changed { state.low_battery_notice() } else { String::new() };
                     (state.visible(), state.flyout_devices(), changed, state.finished_job(), warning)
                 });
+                remember_monitors();
                 sync_taskbars(&readings, changed);
                 if changed {
                     refresh_flyout();
@@ -574,7 +580,16 @@ unsafe fn sync_taskbars(readings: &[DeviceStatus], changed: bool) {
         });
         for view in removed { view.destroy(); }
         for view in active { place(view, readings, changed); }
+        let shown = VIEWS.with(|views| views.borrow().iter().any(|view| IsWindowVisible(view.window).as_bool()));
+        STRIP_HIDDEN_SINCE.set(if shown { None } else { STRIP_HIDDEN_SINCE.get().or_else(|| Some(Instant::now())) });
+        sync_tray_icon(CONTROLLER.get());
     }
+}
+
+/// Where the strip goes on this monitor, given the monitors connected now.
+fn placement_on(display: &str) -> crate::preferences::DisplayPlacement {
+    let connected = current_displays();
+    STATE.with(|state| state.borrow().as_ref().unwrap().preferences.placement_for(display, &connected))
 }
 
 /// Whether another visible child of the taskbar lies above `window` where it is (`bounds`).
@@ -600,7 +615,7 @@ unsafe fn place(view: View, readings: &[DeviceStatus], changed: bool) {
             let bar = view.taskbar;
             if readings.is_empty() || !IsWindowVisible(bar).as_bool() { return None }
             let display = monitor_name(bar)?;
-            let placement = STATE.with(|state| state.borrow().as_ref().unwrap().preferences.placement_for(&display));
+            let placement = placement_on(&display);
             if !STATE.with(|state| state.borrow().as_ref().unwrap().preferences.widget) || !placement.shows() {
                 return None;
             }
@@ -853,9 +868,7 @@ fn open_flyout(anchor_window: HWND) {
     let open_right = VIEWS.with(|views| {
         views.borrow().iter().find(|view| view.window == anchor_window).and_then(|view| {
             let display = monitor_name(view.taskbar)?;
-            Some(STATE.with(|state| {
-                state.borrow().as_ref().unwrap().preferences.placement_for(&display).is_left()
-            }))
+            Some(placement_on(&display).is_left())
         }).unwrap_or(false)
     });
     // Vertical taskbar: open beside the bar, toward the screen centre, bottom aligned with the strip.
@@ -882,23 +895,36 @@ fn open_flyout(anchor_window: HWND) {
     open_flyout_at_with_side(anchor, Some(open_right));
 }
 
+/// At most `max` characters, the last one an ellipsis when something was cut.
+fn shorten(text: &str, max: usize) -> String {
+    if text.chars().count() <= max { return text.to_owned() }
+    format!("{}…", text.chars().take(max - 1).collect::<String>().trim_end())
+}
+
 fn flyout_settings_state() -> flyout::SettingsState {
     STATE.with(|state| {
         let state = state.borrow();
         let state = state.as_ref().unwrap();
         let current = current_displays();
+        let attached = attached_displays();
         let mut names = current.clone();
         if let Some(map) = &state.preferences.placements {
             names.extend(map.keys().cloned());
         }
-        let monitors: Vec<_> = ordered_displays(names).into_iter().map(|(id, label)| {
-            let placement = state.preferences.placement_for(&id);
-            let connected = current.contains(&id);
-            flyout::MonitorChoice { label, id, placement, connected }
+        let mut rows: Vec<_> = ordered_displays(names).into_iter().enumerate().map(|(index, id)| {
+            let known = state.preferences.monitors.get(&id).cloned().unwrap_or_default();
+            (if known.number > 0 { known.number } else { index as u32 + 1 }, id, known.model)
+        }).collect();
+        rows.sort_by_key(|(number, ..)| *number);
+        let monitors: Vec<_> = rows.into_iter().map(|(number, id, model)| {
+            let label = wireless_battery::i18n::trf("Display {number}", &[("number", &number.to_string())]);
+            let placement = state.preferences.placement_for(&id, &current);
+            let connected = attached.contains(&id);
+            flyout::MonitorChoice { label, model: shorten(&model, 24), id, placement, connected }
         }).collect();
         // Fallback when not opening from a specific strip (tray icon / refresh).
         let cascade_open_right = monitors.iter()
-            .find(|m| m.connected && m.placement.shows())
+            .find(|m| current.contains(&m.id) && m.placement.shows())
             .map(|m| m.placement.is_left())
             .unwrap_or_else(|| state.preferences.default_placement.is_left());
         flyout::SettingsState {
@@ -1086,12 +1112,12 @@ fn handle_flyout_action(window: HWND, code: usize, extra: isize) {
             };
             let settings = flyout_settings_state();
             let id = settings.monitors.get(index).map(|m| m.id.clone());
-            let known: Vec<String> = settings.monitors.iter().map(|m| m.id.clone()).collect();
+            let connected = current_displays();
             if let Some(display) = id {
                 let readings = STATE.with(|state| {
                     let mut state = state.borrow_mut();
                     let state = state.as_mut().unwrap();
-                    state.preferences.set_placement(&display, place, &known);
+                    state.preferences.set_placement(&display, place, &connected);
                     if !state.demo { state.preferences.save(); }
                     state.visible()
                 });
@@ -1209,10 +1235,16 @@ unsafe fn load_app_icon() -> HICON {
     crate::app_icon::load()
 }
 
-/// Show a notification-area icon when the taskbar strip is off; remove it when the strip is on.
+/// How long the strip may be missing before the notification-area icon replaces it: it is hidden for
+/// a moment while its place is measured.
+const TRAY_AFTER: Duration = Duration::from_secs(5);
+
+/// Show a notification-area icon when the taskbar strip is off or no taskbar shows it, so the app
+/// can always be opened; remove it when the strip is on.
 unsafe fn sync_tray_icon(window: HWND) {
     unsafe {
-        let want = STATE.with(|state| !state.borrow().as_ref().unwrap().preferences.widget);
+        let want = STATE.with(|state| !state.borrow().as_ref().unwrap().preferences.widget)
+            || STRIP_HIDDEN_SINCE.get().is_some_and(|since| since.elapsed() >= TRAY_AFTER);
         let shown = TRAY_VISIBLE.get();
         if want == shown { return }
         if want {
@@ -1276,7 +1308,7 @@ fn monitor_layout(name: &str) -> Option<(RECT, bool)> {
 
 /// Order like Windows Display Settings Identify: primary = Display 1, then left→right / top→bottom.
 /// GDI names (`\\.\DISPLAY1`) often disagree with that numbering (e.g. primary can be DISPLAY2).
-fn ordered_displays(names: impl IntoIterator<Item = String>) -> Vec<(String, String)> {
+fn ordered_displays(names: impl IntoIterator<Item = String>) -> Vec<String> {
     let mut rows: Vec<(String, RECT, bool)> = names
         .into_iter()
         .map(|id| {
@@ -1289,13 +1321,53 @@ fn ordered_displays(names: impl IntoIterator<Item = String>) -> Vec<(String, Str
         (false, true) => std::cmp::Ordering::Greater,
         _ => (a.1.left, a.1.top, &a.0).cmp(&(b.1.left, b.1.top, &b.0)),
     });
-    rows.into_iter()
-        .enumerate()
-        .map(|(index, (id, _, _))| {
-            let label = wireless_battery::i18n::trf("Display {number}", &[("number", &(index + 1).to_string())]);
-            (id, label)
-        })
-        .collect()
+    rows.into_iter().map(|(id, _, _)| id).collect()
+}
+
+/// Models of the active monitors by GDI name (`\\.\DISPLAY1` -> "HP P24h G4").
+fn display_models() -> HashMap<String, String> {
+    let mut models = HashMap::new();
+    unsafe {
+        let (mut path_count, mut mode_count) = (0, 0);
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut path_count, &mut mode_count).is_err() { return models }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); path_count as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); mode_count as usize];
+        if QueryDisplayConfig(QDC_ONLY_ACTIVE_PATHS, &mut path_count, paths.as_mut_ptr(), &mut mode_count, modes.as_mut_ptr(), None).is_err() {
+            return models;
+        }
+        for path in paths.iter().take(path_count as usize) {
+            let mut source = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            source.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME;
+            source.header.size = std::mem::size_of_val(&source) as u32;
+            source.header.adapterId = path.sourceInfo.adapterId;
+            source.header.id = path.sourceInfo.id;
+            let mut target = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            target.header.r#type = DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME;
+            target.header.size = std::mem::size_of_val(&target) as u32;
+            target.header.adapterId = path.targetInfo.adapterId;
+            target.header.id = path.targetInfo.id;
+            if DisplayConfigGetDeviceInfo(&mut source.header) != 0 || DisplayConfigGetDeviceInfo(&mut target.header) != 0 { continue }
+            let model = wireless_battery::util::from_wide(&target.monitorFriendlyDeviceName).trim().to_owned();
+            if !model.is_empty() {
+                models.entry(wireless_battery::util::from_wide(&source.viewGdiDeviceName)).or_insert(model);
+            }
+        }
+    }
+    models
+}
+
+/// Remembers number and model of the monitors when they come, go or change places.
+fn remember_monitors() {
+    let current = ordered_displays(attached_displays());
+    if current.is_empty() || LAST_DISPLAYS.with(|last| *last.borrow() == current) { return }
+    let models = display_models();
+    let connected: Vec<_> = current.iter().map(|id| (id.clone(), models.get(id).cloned().unwrap_or_default())).collect();
+    STATE.with(|state| {
+        let mut state = state.borrow_mut();
+        let state = state.as_mut().unwrap();
+        if state.preferences.remember_monitors(&connected) && !state.demo { state.preferences.save(); }
+    });
+    LAST_DISPLAYS.with(|last| *last.borrow_mut() = current);
 }
 
 fn close_notice(owner: HWND) {
@@ -1324,15 +1396,15 @@ fn notice_on_left(monitor: HMONITOR) -> bool {
     STATE.with(|state| {
         let state = state.borrow();
         let state = state.as_ref().unwrap();
+        let current = current_displays();
         if let Some(name) = name.as_ref() {
-            let placement = state.preferences.placement_for(name);
+            let placement = state.preferences.placement_for(name, &current);
             if placement.shows() {
                 return placement.is_left();
             }
         }
-        let current = current_displays();
-        if let Some(id) = current.iter().find(|id| state.preferences.placement_for(id).shows()) {
-            return state.preferences.placement_for(id).is_left();
+        if let Some(id) = current.iter().find(|id| state.preferences.placement_for(id, &current).shows()) {
+            return state.preferences.placement_for(id, &current).is_left();
         }
         state.preferences.default_placement.is_left()
     })
@@ -1585,6 +1657,23 @@ fn start_update() {
     });
 }
 
+/// All connected monitors, also those without a taskbar (Windows can show it on the primary only).
+fn attached_displays() -> BTreeSet<String> {
+    unsafe extern "system" fn each(monitor: HMONITOR, _: HDC, _: *mut RECT, data: LPARAM) -> BOOL {
+        let found = unsafe { &mut *(data.0 as *mut BTreeSet<String>) };
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        if unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) }.as_bool() {
+            found.insert(wireless_battery::util::from_wide(&info.szDevice));
+        }
+        BOOL(1)
+    }
+    let mut found = BTreeSet::new();
+    unsafe { let _ = EnumDisplayMonitors(None, None, Some(each), LPARAM(&mut found as *mut _ as isize)); }
+    found
+}
+
+/// The monitors that have a taskbar.
 fn current_displays() -> BTreeSet<String> {
     let mut current = BTreeSet::new();
     unsafe {
