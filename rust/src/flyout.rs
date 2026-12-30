@@ -121,6 +121,8 @@ pub enum Action {
 pub struct MonitorChoice {
     pub id: String,
     pub label: String,
+    /// Shown below the label; empty when Windows does not tell.
+    pub model: String,
     pub placement: DisplayPlacement,
     pub connected: bool,
 }
@@ -806,24 +808,30 @@ fn monitors_panel_width(monitors: &[MonitorChoice]) -> i32 {
     width + monitors_label_width(monitors) - s(PLACE_LABEL_MIN)
 }
 
-/// "Display 1 · Model", with "(disconnected)" when it is.
+/// "Display 1", or "Display 1 (disconnected)".
 fn monitor_label(monitor: &MonitorChoice) -> String {
     if monitor.connected { monitor.label.clone() } else { format!("{} ({})", monitor.label, tr("disconnected")) }
 }
 
-/// Width of the label column: the longest label, at least PLACE_LABEL_MIN.
+/// Width of the label column: the longest label or model, at least PLACE_LABEL_MIN.
 fn monitors_label_width(monitors: &[MonitorChoice]) -> i32 {
     unsafe {
         let screen = GetDC(None);
         let body = ui_fonts::ui_regular(-s(12));
+        let small = ui_fonts::ui_regular(-s(11));
         let previous = SelectObject(screen, body.into());
-        let longest = monitors.iter().map(|monitor| {
+        let width = |font: HFONT, text: &str| {
+            let _ = SelectObject(screen, font.into());
             let mut size = SIZE::default();
-            let _ = GetTextExtentPoint32W(screen, &wide(&monitor_label(monitor)), &mut size);
+            let _ = GetTextExtentPoint32W(screen, &wide(text), &mut size);
             size.cx
-        }).max().unwrap_or(0);
+        };
+        let longest = monitors.iter()
+            .map(|monitor| width(body, &monitor_label(monitor)).max(width(small, &monitor.model)))
+            .max().unwrap_or(0);
         let _ = SelectObject(screen, previous);
         let _ = DeleteObject(body.into());
+        let _ = DeleteObject(small.into());
         let _ = ReleaseDC(None, screen);
         (s(PAD) * 2 + longest).max(s(PLACE_LABEL_MIN))
     }
@@ -2532,6 +2540,7 @@ fn paint_monitors(window: HWND) {
         let _ = FillRect(memory, &client, bg);
         let _ = DeleteObject(bg.into());
         let body = ui_fonts::ui_regular(-s(12));
+        let small = ui_fonts::ui_regular(-s(11));
         SetBkMode(memory, TRANSPARENT);
 
         let grid = MonitorPlaceGrid::new(client.right, monitors_label_width(&settings.monitors));
@@ -2560,7 +2569,19 @@ fn paint_monitors(window: HWND) {
             let mut label_size = SIZE::default();
             let label_wide = wide(&label);
             let _ = GetTextExtentPoint32W(memory, &label_wide, &mut label_size);
-            let label_y = row_top + (grid.row_h - label_size.cy).max(0) / 2;
+            let mut model_h = 0;
+            if !monitor.model.is_empty() {
+                let model = wide(&monitor.model);
+                let _ = SelectObject(memory, small.into());
+                let mut size = SIZE::default();
+                let _ = GetTextExtentPoint32W(memory, &model, &mut size);
+                model_h = size.cy;
+                SetTextColor(memory, COLORREF(theme().text_muted));
+                let _ = TextOutW(memory, s(PAD), row_top + (grid.row_h + label_size.cy - model_h) / 2, &model);
+                let _ = SelectObject(memory, body.into());
+                SetTextColor(memory, COLORREF(theme().text));
+            }
+            let label_y = row_top + (grid.row_h - label_size.cy - model_h).max(0) / 2;
             let _ = TextOutW(memory, s(PAD), label_y, &label_wide);
 
             for (col, (place, cell_label)) in choices.iter().enumerate() {
@@ -2595,6 +2616,7 @@ fn paint_monitors(window: HWND) {
         let _ = SelectObject(memory, previous);
         let _ = DeleteObject(bitmap.into());
         let _ = DeleteObject(body.into());
+        let _ = DeleteObject(small.into());
         let _ = DeleteDC(memory);
         let _ = ReleaseDC(Some(window), hdc);
     }

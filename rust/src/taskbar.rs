@@ -917,11 +917,10 @@ fn flyout_settings_state() -> flyout::SettingsState {
         }).collect();
         rows.sort_by_key(|(number, ..)| *number);
         let monitors: Vec<_> = rows.into_iter().map(|(number, id, model)| {
-            let mut label = wireless_battery::i18n::trf("Display {number}", &[("number", &number.to_string())]);
-            if !model.is_empty() { label.push_str(&format!(" · {}", shorten(&model, 24))); }
+            let label = wireless_battery::i18n::trf("Display {number}", &[("number", &number.to_string())]);
             let placement = state.preferences.placement_for(&id, &current);
             let connected = attached.contains(&id);
-            flyout::MonitorChoice { label, id, placement, connected }
+            flyout::MonitorChoice { label, model: shorten(&model, 24), id, placement, connected }
         }).collect();
         // Fallback when not opening from a specific strip (tray icon / refresh).
         let cascade_open_right = monitors.iter()
