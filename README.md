@@ -56,7 +56,7 @@ Setup needs no administrator rights (Start menu + uninstaller). Portable: extrac
 
 ## Usage
 
-- Supported devices that report a battery level are detected automatically. Use **Show widget on** → each display’s **Left / Right / Off** to place the strip; **Show on the taskbar** can hide the strip while the tray icon remains.
+- Supported devices that report a battery level are detected automatically. Use **Show widget on** → each display’s **Left / Right / Off** to place the strip; **Show on the taskbar** can hide the strip while the tray icon remains. The tray icon also appears when no connected display shows the strip.
 - **Show offline devices on the taskbar** (Settings, on by default): turn it off to keep sleeping or disconnected devices in the flyout only.
 - Drag a device row in the flyout to reorder; the taskbar strip order matches.
 - Pencil renames a device; eye shows or hides it. Choices are saved locally.

@@ -798,10 +798,35 @@ fn monitors_panel_height(monitor_count: usize) -> i32 {
     monitor_count.max(1) as i32 * s(ACTION)
 }
 
-fn monitors_panel_width() -> i32 {
+fn monitors_panel_width(monitors: &[MonitorChoice]) -> i32 {
     // Label column + three equal place cells (min) + trailing inset.
     // Keep at least as wide as the prior cascade so the panel does not shrink.
-    (s(PLACE_LABEL_MIN) + s(PLACE_CELL_W) * 3 + s(PLACE_RIGHT_PAD)).max(s(SETTINGS_WIDTH + 36))
+    let width = (s(PLACE_LABEL_MIN) + s(PLACE_CELL_W) * 3 + s(PLACE_RIGHT_PAD)).max(s(SETTINGS_WIDTH + 36));
+    // A longer label widens the panel, not at the cost of the cells.
+    width + monitors_label_width(monitors) - s(PLACE_LABEL_MIN)
+}
+
+/// "Display 1 · Model", with "(disconnected)" when it is.
+fn monitor_label(monitor: &MonitorChoice) -> String {
+    if monitor.connected { monitor.label.clone() } else { format!("{} ({})", monitor.label, tr("disconnected")) }
+}
+
+/// Width of the label column: the longest label, at least PLACE_LABEL_MIN.
+fn monitors_label_width(monitors: &[MonitorChoice]) -> i32 {
+    unsafe {
+        let screen = GetDC(None);
+        let body = ui_fonts::ui_regular(-s(12));
+        let previous = SelectObject(screen, body.into());
+        let longest = monitors.iter().map(|monitor| {
+            let mut size = SIZE::default();
+            let _ = GetTextExtentPoint32W(screen, &wide(&monitor_label(monitor)), &mut size);
+            size.cx
+        }).max().unwrap_or(0);
+        let _ = SelectObject(screen, previous);
+        let _ = DeleteObject(body.into());
+        let _ = ReleaseDC(None, screen);
+        (s(PAD) * 2 + longest).max(s(PLACE_LABEL_MIN))
+    }
 }
 
 fn languages_panel_height(choice_count: usize) -> i32 {
@@ -2004,7 +2029,7 @@ fn open_monitors_panel() {
         if GetWindowRect(settings, &mut parent_rect).is_err() { return }
         // Top-align with the settings panel / "Show widget on" first row (flush at y=0).
         let align_y = parent_rect.top;
-        let client_w = monitors_panel_width();
+        let client_w = monitors_panel_width(&view.settings.monitors);
         let client_h = monitors_panel_height(view.settings.monitors.len());
         let mut outer = RECT { left: 0, top: 0, right: client_w, bottom: client_h };
         let _ = AdjustWindowRectEx(&mut outer, WS_POPUP, false, WS_EX_TOOLWINDOW | WS_EX_TOPMOST | WS_EX_NOACTIVATE);
@@ -2447,9 +2472,8 @@ struct MonitorPlaceGrid {
 }
 
 impl MonitorPlaceGrid {
-    fn new(client_right: i32) -> Self {
+    fn new(client_right: i32, label_col: i32) -> Self {
         let row_h = s(ACTION);
-        let label_col = s(PLACE_LABEL_MIN);
         let trailing = s(PLACE_RIGHT_PAD);
         let avail = (client_right - label_col - trailing).max(s(PLACE_CELL_W) * 3);
         // Identical integer widths for all three choice columns.
@@ -2510,7 +2534,7 @@ fn paint_monitors(window: HWND) {
         let body = ui_fonts::ui_regular(-s(12));
         SetBkMode(memory, TRANSPARENT);
 
-        let grid = MonitorPlaceGrid::new(client.right);
+        let grid = MonitorPlaceGrid::new(client.right, monitors_label_width(&settings.monitors));
         let mut hits = Vec::new();
         let hover = MONITOR_HOVER.get();
         let choices = [
@@ -2530,10 +2554,7 @@ fn paint_monitors(window: HWND) {
             let row_top = grid.row_top(index);
             let row_bottom = row_top + grid.row_h;
 
-            let mut label = monitor.label.clone();
-            if !monitor.connected {
-                label.push_str(&format!(" ({})", tr("disconnected")));
-            }
+            let label = monitor_label(monitor);
             let _ = SelectObject(memory, body.into());
             SetTextColor(memory, COLORREF(theme().text));
             let mut label_size = SIZE::default();
