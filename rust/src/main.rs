@@ -7,6 +7,7 @@ mod remembered;
 mod preferences;
 mod support;
 mod updater;
+mod winrust;
 mod compatible;
 mod history;
 mod estimate;

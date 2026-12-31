@@ -34,7 +34,7 @@ Latest changes: [v2.2.3 release notes](https://github.com/cngksy/wireless-batter
 
 Wireless Battery is a small tray app: it reads the battery level of your wireless headset, mouse, keyboard, and controller and keeps that info next to the Windows clock — without opening G HUB, SteelSeries GG, or another vendor window every time.
 
-**Taskbar strip.** Levels appear as compact icons with percentages on the taskbar (left or right per monitor — your choice). Charging shows a bolt; low levels turn coral/red. On a vertical taskbar (docked left or right), each device gets its own row above the clock.
+**Taskbar strip.** Levels appear as compact icons with percentages on the taskbar (left or right per monitor — your choice). Charging shows a bolt; low levels turn coral/red. On a vertical taskbar (docked left or right), each device gets its own row above the clock. The strip also works with [WinRust](https://github.com/HuhDept/WinRust), which replaces the Windows taskbar with bars of its own. On a WinRust side bar it shows only while **Window titles on the side bar** is off.
 
 ![Taskbar strip on the left with Settings and Display Left / Right / Off](docs/taskbar-strip.png)
 

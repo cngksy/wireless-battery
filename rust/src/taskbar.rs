@@ -27,7 +27,7 @@ use wireless_battery::{i18n::tr, tray_probe, ui_fonts, util::wide};
 const CLASS: PCWSTR = w!("WirelessBatteryController");
 const VIEW_CLASS: PCWSTR = w!("WirelessBatteryTaskbar");
 const NOTICE_CLASS: PCWSTR = w!("WirelessBatteryNotice");
-use crate::{chart, dpi, flyout, history, preferences::Preferences, strip, support, updater};
+use crate::{chart, dpi, flyout, history, preferences::Preferences, strip, support, updater, winrust};
 const NOTICE_CORAL: [u8; 3] = [0xFF, 0x6B, 0x6B];
 const WM_PLACEMENT: u32 = WM_APP + 1;
 const WM_OPEN_MENU: u32 = WM_APP + 2;
@@ -119,18 +119,22 @@ struct View {
     taskbar: HWND,
     window: HWND,
     primary: bool,
+    /// On WinRust's bar: a window of its own above the bar instead of a child of the taskbar.
+    overlay: bool,
     /// Last strip ink choice (dark glyphs on light taskbars). Forces a repaint when theme flips.
     dark_glyphs: bool,
 }
 
 impl View {
-    unsafe fn create(taskbar: HWND, primary: bool) -> Option<Self> {
+    unsafe fn create(taskbar: HWND, primary: bool, overlay: bool) -> Option<Self> {
         unsafe {
             let instance = GetModuleHandleW(None).ok()?;
-            let window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_LAYERED, VIEW_CLASS, None, WS_CHILD,
-                0, 0, 0, 0, Some(taskbar), None, Some(instance.into()), None).ok()?;
+            let (extra, style, parent) = if overlay { (WS_EX_TOOLWINDOW | WS_EX_TOPMOST, WS_POPUP, None) }
+                else { (WINDOW_EX_STYLE(0), WS_CHILD, Some(taskbar)) };
+            let window = CreateWindowExW(WS_EX_NOACTIVATE | WS_EX_LAYERED | extra, VIEW_CLASS, None, style,
+                0, 0, 0, 0, parent, None, Some(instance.into()), None).ok()?;
             Tooltips::attach(window);
-            Some(Self { taskbar, window, primary, dark_glyphs: false })
+            Some(Self { taskbar, window, primary, overlay, dark_glyphs: false })
         }
     }
 
@@ -458,6 +462,10 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
                 });
                 LRESULT(0)
             }
+            // Strips above WinRust's bar are top-level windows and get these broadcasts too. The controller
+            // answers them.
+            WM_DEVICECHANGE | WM_SETTINGCHANGE if window != CONTROLLER.get() && GetParent(window).is_err() =>
+                DefWindowProcW(window, message, wparam, lparam),
             WM_DEVICECHANGE => {
                 let event = wparam.0;
                 if matches!(event, DBT_DEVICEARRIVAL | DBT_DEVICEREMOVECOMPLETE | DBT_DEVNODES_CHANGED) {
@@ -550,29 +558,36 @@ unsafe extern "system" fn window_proc(window: HWND, message: u32, wparam: WPARAM
     }
 }
 
+/// The taskbars in use, as (window, primary, WinRust's bar).
+fn taskbars() -> Vec<(HWND, bool, bool)> {
+    let secondary = winrust::top_level(w!("Shell_SecondaryTrayWnd")).map(|bar| (bar, false, false));
+    match winrust::bars() {
+        // WinRust hides the taskbars it replaces; a monitor without a bar of its own keeps the Windows one.
+        Some(bars) => bars.into_iter().map(|(bar, primary)| (bar, primary, true))
+            .chain(secondary.filter(|&(bar, ..)| unsafe { IsWindowVisible(bar) }.as_bool())).collect(),
+        None => winrust::top_level(w!("Shell_TrayWnd")).take(1).map(|bar| (bar, true, false)).chain(secondary).collect(),
+    }
+}
+
 unsafe fn sync_taskbars(readings: &[DeviceStatus], changed: bool) {
     unsafe {
-        let mut bars = Vec::new();
-        if let Ok(bar) = FindWindowW(w!("Shell_TrayWnd"), None) { bars.push((bar, true)); }
-        let mut after = None;
-        while let Ok(bar) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), None) {
-            bars.push((bar, false));
-            after = Some(bar);
-        }
+        let bars = taskbars();
         let (removed, active) = VIEWS.with(|views| {
             let mut views = views.borrow_mut();
             let mut removed = Vec::new();
             views.retain(|view| {
-                if bars.contains(&(view.taskbar, view.primary)) && IsWindow(Some(view.window)).as_bool()
+                if bars.contains(&(view.taskbar, view.primary, view.overlay)) && IsWindow(Some(view.window)).as_bool()
                 { true } else { removed.push(*view); false }
             });
-            for (bar, primary) in bars {
+            for (bar, primary, overlay) in bars {
                 if views.iter().any(|view| view.taskbar == bar) { continue }
-                if let Some(view) = View::create(bar, primary) { views.push(view); }
+                if let Some(view) = View::create(bar, primary, overlay) { views.push(view); }
             }
             (removed, views.clone())
         });
         for view in removed { view.destroy(); }
+        winrust::watch(active.iter().filter(|view| view.overlay).map(|view| (view.window, view.taskbar)).collect(),
+            CONTROLLER.get(), WM_PLACEMENT);
         for view in active { place(view, readings, changed); }
     }
 }
@@ -608,6 +623,15 @@ unsafe fn place(view: View, readings: &[DeviceStatus], changed: bool) {
             GetWindowRect(bar, &mut bar_bounds).ok()?;
             let height = bar_bounds.bottom - bar_bounds.top;
             let scale = dpi::effective_for_window(bar);
+            if view.overlay {
+                let width = bar_bounds.right - bar_bounds.left;
+                let vertical = height > width;
+                let length = readings.iter().map(|reading| strip::cell_extent(reading, scale, vertical)).sum();
+                let at = winrust::place(view.window, bar, bar_bounds, view.primary, placement.is_left(), length, scale)?;
+                let (position, size) = if vertical { (POINT { x: bar_bounds.left, y: at }, SIZE { cx: width, cy: length }) }
+                    else { (POINT { x: at, y: bar_bounds.top }, SIZE { cx: length, cy: height }) };
+                return Some((position, position, size, scale, vertical));
+            }
             let notify = CONTROLLER.get();
             let shown = IsWindowVisible(view.window).as_bool();
             let thickness = bar_bounds.right - bar_bounds.left;
@@ -687,7 +711,8 @@ unsafe fn place(view: View, readings: &[DeviceStatus], changed: bool) {
                 right: position.x + size.cx,
                 bottom: position.y + size.cy,
             };
-            let dark_glyphs = strip::dark_glyphs_for_taskbar(view.taskbar, strip_screen);
+            let light = view.overlay.then(|| winrust::light(view.taskbar)).flatten();
+            let dark_glyphs = light.unwrap_or_else(|| strip::dark_glyphs_for_taskbar(view.taskbar, strip_screen));
             // `place` gets a Copy of View — write the ink choice back so theme flips repaint.
             let contrast_changed = VIEWS.with(|views| {
                 let mut views = views.borrow_mut();
@@ -701,7 +726,7 @@ unsafe fn place(view: View, readings: &[DeviceStatus], changed: bool) {
             });
             // Explorer can restack the taskbar's children when another program takes the focus,
             // leaving the strip "visible" but painted over (#42).
-            if same_bounds && covered_by_sibling(view.window, old) {
+            if !view.overlay && same_bounds && covered_by_sibling(view.window, old) {
                 let _ = SetWindowPos(view.window, Some(HWND_TOP), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
             }
             if changed || contrast_changed || !same_bounds || !IsWindowVisible(view.window).as_bool() {
@@ -741,6 +766,7 @@ unsafe fn place(view: View, readings: &[DeviceStatus], changed: bool) {
                     view.hide();
                 }
             }
+            if view.overlay { winrust::raise(view.window, view.taskbar); }
         } else {
             view.hide();
         }
@@ -863,7 +889,7 @@ fn open_flyout(anchor_window: HWND) {
         let views = views.borrow();
         let view = views.iter().find(|view| view.window == anchor_window)?;
         if !bar_vertical(view.taskbar) { return None }
-        let monitor = unsafe { MonitorFromWindow(view.taskbar, MONITOR_DEFAULTTONEAREST) };
+        let monitor = winrust::monitor_for(view.taskbar);
         let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         if !unsafe { GetMonitorInfoW(monitor, &mut info) }.as_bool() { return None }
         Some(rect.left - info.rcMonitor.left < info.rcMonitor.right - rect.right)
@@ -1241,7 +1267,7 @@ unsafe fn remove_tray_icon(window: HWND) {
 fn monitor_name(window: HWND) -> Option<String> {
     let mut info = MONITORINFOEXW::default();
     info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
-    let monitor = unsafe { MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST) };
+    let monitor = winrust::monitor_for(window);
     if !unsafe { GetMonitorInfoW(monitor, &mut info.monitorInfo) }.as_bool() { return None }
     let name = wireless_battery::util::from_wide(&info.szDevice);
     (!name.is_empty()).then_some(name)
@@ -1586,16 +1612,5 @@ fn start_update() {
 }
 
 fn current_displays() -> BTreeSet<String> {
-    let mut current = BTreeSet::new();
-    unsafe {
-        if let Ok(primary) = FindWindowW(w!("Shell_TrayWnd"), None) && let Some(display) = monitor_name(primary) {
-            current.insert(display);
-        }
-        let mut after = None;
-        while let Ok(bar) = FindWindowExW(None, after, w!("Shell_SecondaryTrayWnd"), None) {
-            if let Some(display) = monitor_name(bar) { current.insert(display); }
-            after = Some(bar);
-        }
-    }
-    current
+    taskbars().into_iter().filter_map(|(bar, _, _)| monitor_name(bar)).collect()
 }
